@@ -36,6 +36,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
     updateFileContent,
     yDoc,
     yProvider,
+    ySynced,
   } = useWorkspace();
 
   const [wordWrap, setWordWrap] = useState<'on' | 'off'>('on');
@@ -43,7 +44,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'output' | 'problems' | 'activity'>('output');
 
-  const editorRef = useRef<monacoNs.editor.IStandaloneCodeEditor | null>(null);
+  const [editorInstance, setEditorInstance] =
+    useState<monacoNs.editor.IStandaloneCodeEditor | null>(null);
+  const [currentModel, setCurrentModel] =
+    useState<monacoNs.editor.ITextModel | null>(null);
+  const [bindingActive, setBindingActive] = useState(false);
+  const [remoteCursorCss, setRemoteCursorCss] = useState('');
   const bindingRef = useRef<MonacoBinding | null>(null);
 
   const activePath = activeRoom?.activeFile ?? null;
@@ -51,7 +57,11 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const isViewer = myRole === 'viewer';
 
   const handleEditorMount: OnMount = (editor) => {
-    editorRef.current = editor;
+    setEditorInstance(editor);
+    setCurrentModel(editor.getModel());
+    editor.onDidChangeModel(() => {
+      setCurrentModel(editor.getModel());
+    });
   };
 
   useEffect(() => {
@@ -59,31 +69,106 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       bindingRef.current.destroy();
       bindingRef.current = null;
     }
+    setBindingActive(false);
 
-    const editor = editorRef.current;
-    if (!editor || !yDoc || !yProvider || !activePath) return;
+    if (!editorInstance || !currentModel || !yDoc || !yProvider || !activePath) {
+      return;
+    }
 
-    const model = editor.getModel();
-    if (!model) return;
+    // Ensure the Monaco model actually corresponds to activePath before binding
+    const modelPath = currentModel.uri.path.replace(/^\/+/, '');
+    if (modelPath !== activePath) {
+      return;
+    }
 
     const yFiles = yDoc.getMap<Y.Text>('files');
-    const yText = yFiles.get(activePath);
-    if (!yText) return;
 
-    bindingRef.current = new MonacoBinding(
-      yText,
-      model,
-      new Set([editor]),
-      yProvider.awareness
-    );
+    const attachBinding = () => {
+      if (bindingRef.current) {
+        bindingRef.current.destroy();
+        bindingRef.current = null;
+      }
+      const yText = yFiles.get(activePath);
+      if (!yText) return false;
+
+      bindingRef.current = new MonacoBinding(
+        yText,
+        currentModel,
+        new Set([editorInstance]),
+        yProvider.awareness
+      );
+      setBindingActive(true);
+      return true;
+    };
+
+    if (!attachBinding()) {
+      const observer = () => {
+        if (attachBinding()) {
+          yFiles.unobserve(observer);
+        }
+      };
+      yFiles.observe(observer);
+      return () => {
+        yFiles.unobserve(observer);
+        if (bindingRef.current) {
+          bindingRef.current.destroy();
+          bindingRef.current = null;
+        }
+        setBindingActive(false);
+      };
+    }
 
     return () => {
       if (bindingRef.current) {
         bindingRef.current.destroy();
         bindingRef.current = null;
       }
+      setBindingActive(false);
     };
-  }, [activePath, yDoc, yProvider]);
+  }, [editorInstance, currentModel, activePath, yDoc, yProvider, ySynced]);
+
+  // Render per-collaborator cursor colors & display name labels
+  useEffect(() => {
+    if (!yProvider || !yDoc) {
+      setRemoteCursorCss('');
+      return;
+    }
+    const updateCursorStyles = () => {
+      const rules: string[] = [];
+      yProvider.awareness.getStates().forEach((state, clientId) => {
+        if (clientId === yDoc.clientID) return;
+        const user = state?.user as { name?: string; color?: string } | undefined;
+        const color = /^#[0-9a-fA-F]{3,8}$/.test(user?.color ?? '')
+          ? user!.color!
+          : '#818cf8';
+        const safeName = (user?.name || 'Teammate').replace(/["\\]/g, '');
+        rules.push(`
+          .yRemoteSelection-${clientId} { background-color: ${color}33; }
+          .yRemoteSelectionHead-${clientId} { border-color: ${color}; }
+          .yRemoteSelectionHead-${clientId}::after {
+            content: "${safeName}";
+            background: ${color};
+            color: #09090b;
+            border: none;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 1px 5px;
+            border-radius: 3px;
+            top: -16px;
+            left: -2px;
+            white-space: nowrap;
+            pointer-events: none;
+          }
+        `);
+      });
+      setRemoteCursorCss(rules.join('\n'));
+    };
+    updateCursorStyles();
+    yProvider.awareness.on('change', updateCursorStyles);
+    return () => {
+      yProvider.awareness.off('change', updateCursorStyles);
+    };
+  }, [yDoc, yProvider]);
 
   if (!activeRoom) return null;
 
@@ -91,6 +176,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white dark:bg-[#0c0c0f]">
+      {remoteCursorCss && <style>{remoteCursorCss}</style>}
       {/* Open Tabs Strip */}
       <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 dark:border-zinc-800/80 dark:bg-[#111115]">
         <div className="flex min-w-0 flex-1 items-center overflow-x-auto">
@@ -194,6 +280,12 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             ))}
           </div>
           <div className="flex items-center gap-2 font-mono text-[10px] uppercase text-zinc-400">
+            {bindingActive && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-500">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Live Sync
+              </span>
+            )}
             {isViewer && (
               <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-500">
                 <Lock className="h-2.5 w-2.5" />
@@ -216,8 +308,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             theme={theme === 'dark' ? 'vs-dark' : 'vs'}
             onMount={handleEditorMount}
             onChange={(val) => {
-              // When Yjs MonacoBinding is active, it handles CRDT edits directly.
-              // Fallback only if yDoc isn't attached.
+              // MonacoBinding syncs CRDT edits directly; fallback only if yDoc isn't attached.
               if (!yDoc && val !== undefined) {
                 updateFileContent(activeFile.path, val);
               }
@@ -315,7 +406,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
                     {activeRoom.members.filter((m) => m.online).length} online).
                   </p>
                   <p className="mt-1 text-zinc-400">
-                    Sandboxed preview runtime console capture attaches in Phase 6.
+                    Sandboxed preview runtime console capture is available in the Preview tab.
                   </p>
                 </div>
               </div>

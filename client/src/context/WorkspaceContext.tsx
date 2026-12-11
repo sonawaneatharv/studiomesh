@@ -70,6 +70,7 @@ interface WorkspaceContextValue {
   connectionState: ConnectionState;
   yDoc: Y.Doc | null;
   yProvider: WebsocketProvider | null;
+  ySynced: boolean;
   setTheme: (theme: 'dark' | 'light') => void;
   toggleTheme: () => void;
   setDisplayName: (name: string) => void;
@@ -177,6 +178,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const yDocRef = useRef<Y.Doc | null>(null);
   const providerRef = useRef<WebsocketProvider | null>(null);
+  const [yDocState, setYDocState] = useState<Y.Doc | null>(null);
+  const [yProviderState, setYProviderState] = useState<WebsocketProvider | null>(null);
+  const [ySynced, setYSynced] = useState<boolean>(false);
   const hadConnectedOnceRef = useRef(false);
 
   useEffect(() => {
@@ -251,6 +255,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       yDocRef.current.destroy();
       yDocRef.current = null;
     }
+    setYProviderState(null);
+    setYDocState(null);
+    setYSynced(false);
     hadConnectedOnceRef.current = false;
   }, []);
 
@@ -264,11 +271,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const ydoc = new Y.Doc();
       yDocRef.current = ydoc;
+      setYDocState(ydoc);
 
       const provider = new WebsocketProvider(resolveWsBaseUrl(), room.id, ydoc, {
         params: { token: session.memberToken },
       });
       providerRef.current = provider;
+      setYProviderState(provider);
+      setYSynced(false);
 
       setConnectionState('connecting');
       setSyncStatusMessage('Connecting to collaboration room...');
@@ -422,6 +432,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       provider.on('sync', (isSynced: boolean) => {
         if (isSynced) {
+          setYSynced(true);
           syncSnapshotFromDoc();
           syncMembersFromAwareness();
         }
@@ -1441,8 +1452,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       theme,
       displayName,
       connectionState,
-      yDoc: yDocRef.current,
-      yProvider: providerRef.current,
+      yDoc: yDocState,
+      yProvider: yProviderState,
+      ySynced,
       setTheme,
       toggleTheme,
       setDisplayName,
@@ -1523,6 +1535,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateFileContent,
       updateMemberRole,
       updateSlide,
+      yDocState,
+      yProviderState,
+      ySynced,
     ]
   );
 
