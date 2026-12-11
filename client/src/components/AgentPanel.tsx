@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -28,6 +28,7 @@ import type {
   DocumentDraftProposal,
   FileEditProposal,
   ResearchAttachment,
+  WorkspaceTab,
 } from '../../../shared/src/index.ts';
 import { useWorkspace } from '../context/WorkspaceContext';
 
@@ -198,12 +199,41 @@ const ProposalCard: React.FC<{
   );
 };
 
+const AGENT_STARTER_PROMPTS: Record<AgentId, string[]> = {
+  coding: [
+    'Create a login view with validation and wire it into src/app.js',
+    'Add search and category filtering to the dashboard',
+  ],
+  research: [
+    'Find top 5 open-source HTML/JS game or UI repositories on GitHub with links',
+    'Research modular ES architecture patterns and cite technical references',
+  ],
+  documentation: [
+    'Generate a complete project README and technical overview from this codebase',
+    'Draft an SRS section describing modules, state flow, and features',
+  ],
+  presentation: [
+    'Create a 5-slide project demo deck covering architecture and features',
+  ],
+  architect: [
+    'Explain how modules, entry points, and data flow connect across this project',
+    'Identify any unreferenced files, tight coupling, or refactoring ideas',
+  ],
+};
+
+export interface AgentJumpRequest {
+  id: number;
+  agent: AgentId;
+  prompt?: string;
+}
+
 const DocumentDraftCard: React.FC<{
   draft: DocumentDraftProposal;
   conversationId: string;
   messageId: string;
   canEdit: boolean;
-}> = ({ draft, conversationId, messageId, canEdit }) => {
+  onOpenDocuments?: () => void;
+}> = ({ draft, conversationId, messageId, canEdit, onOpenDocuments }) => {
   const { saveDocumentDraft } = useWorkspace();
   const [content, setContent] = useState(draft.content);
   const [expanded, setExpanded] = useState(true);
@@ -258,6 +288,18 @@ const DocumentDraftCard: React.FC<{
             className="w-full rounded-md border border-zinc-200 bg-white p-2 font-mono text-[10px] leading-relaxed text-zinc-800 outline-none focus:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
           />
           {error && <p className="mt-1 text-[11px] text-rose-500">{error}</p>}
+          {draft.status === 'saved' && onOpenDocuments && (
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={onOpenDocuments}
+                className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2.5 py-1 text-[10px] font-semibold text-emerald-500 hover:bg-emerald-500/25"
+              >
+                <FileText className="h-3 w-3" />
+                Open Documents Tab
+              </button>
+            </div>
+          )}
           {canEdit && (
             <div className="mt-2 flex flex-wrap justify-end gap-1.5">
               <button
@@ -291,7 +333,8 @@ const DeckDraftCard: React.FC<{
   conversationId: string;
   messageId: string;
   canEdit: boolean;
-}> = ({ draft, conversationId, messageId, canEdit }) => {
+  onOpenPresentations?: () => void;
+}> = ({ draft, conversationId, messageId, canEdit, onOpenPresentations }) => {
   const { applyDeckDraft } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -337,6 +380,19 @@ const DeckDraftCard: React.FC<{
 
       {error && <p className="mt-1.5 text-[11px] text-rose-500">{error}</p>}
 
+      {draft.status === 'applied' && onOpenPresentations && (
+        <div className="mt-2.5 flex justify-end">
+          <button
+            type="button"
+            onClick={onOpenPresentations}
+            className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2.5 py-1 text-[10px] font-semibold text-emerald-500 hover:bg-emerald-500/25"
+          >
+            <Presentation className="h-3 w-3" />
+            Open Presentations Tab
+          </button>
+        </div>
+      )}
+
       {draft.status === 'pending' && canEdit && (
         <div className="mt-2.5 flex justify-end">
           <button
@@ -354,9 +410,10 @@ const DeckDraftCard: React.FC<{
   );
 };
 
-export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
-  onOpenPreview,
-}) => {
+export const AgentPanel: React.FC<{
+  onOpenTab?: (tab: WorkspaceTab) => void;
+  jumpRequest?: AgentJumpRequest | null;
+}> = ({ onOpenTab, jumpRequest }) => {
   const {
     activeRoom,
     myRole,
@@ -381,6 +438,17 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
   const [batchBusyMsgId, setBatchBusyMsgId] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<{ msgId: string; error: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastJumpIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!jumpRequest || jumpRequest.id === lastJumpIdRef.current) return;
+    lastJumpIdRef.current = jumpRequest.id;
+    setSelectedAgent(jumpRequest.agent);
+    setShowHistory(false);
+    if (jumpRequest.prompt) {
+      setPrompt(jumpRequest.prompt);
+    }
+  }, [jumpRequest]);
 
   if (!activeRoom) return null;
 
@@ -626,6 +694,26 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               {meta.description}
             </p>
+            {canEdit && (
+              <div className="mt-3 flex w-full flex-col gap-1.5">
+                {AGENT_STARTER_PROMPTS[selectedAgent].map((starter) => (
+                  <button
+                    key={starter}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      void submitAgentPrompt(selectedAgent, starter, {
+                        attachments: selectedAgent === 'research' ? attachments : undefined,
+                        docKind: selectedAgent === 'documentation' ? docKind : undefined,
+                      });
+                    }}
+                    className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-left text-[11px] text-zinc-700 transition hover:border-indigo-400 hover:bg-indigo-500/5 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-indigo-500/50"
+                  >
+                    {starter}
+                  </button>
+                ))}
+              </div>
+            )}
             {!hasKey && (
               <button
                 type="button"
@@ -696,19 +784,33 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
                         Citations ({msg.citations.length})
                       </div>
                       <div className="space-y-1">
-                        {msg.citations.map((cit, i) => (
-                          <a
-                            key={cit.url + i}
-                            href={cit.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex items-center gap-1.5 text-[11px] text-indigo-500 hover:underline dark:text-indigo-300"
-                          >
-                            <span className="font-mono text-[10px]">[{i + 1}]</span>
-                            <span className="truncate">{cit.title}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
+                        {msg.citations.map((cit, i) => {
+                          let host = 'source';
+                          try {
+                            host = cit.url.startsWith('uploaded://')
+                              ? 'uploaded'
+                              : new URL(cit.url).hostname.replace(/^www\./, '');
+                          } catch {
+                            host = 'link';
+                          }
+                          return (
+                            <a
+                              key={cit.url + i}
+                              href={cit.url.startsWith('http') ? cit.url : undefined}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={cit.snippet || cit.url}
+                              className="flex items-center gap-1.5 rounded-md border border-zinc-200/70 bg-zinc-50 px-2 py-1 text-[11px] text-indigo-600 hover:border-indigo-400 hover:bg-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-950 dark:text-indigo-300"
+                            >
+                              <span className="font-mono text-[10px]">[{i + 1}]</span>
+                              <span className="min-w-0 flex-1 truncate">{cit.title}</span>
+                              <span className="shrink-0 rounded bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[9px] text-indigo-400">
+                                {host}
+                              </span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -812,10 +914,10 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
                       />
                     ))}
 
-                    {hasApprovedWebFile && onOpenPreview && (
+                    {hasApprovedWebFile && onOpenTab && (
                       <button
                         type="button"
-                        onClick={onOpenPreview}
+                        onClick={() => onOpenTab('preview')}
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-300"
                       >
                         <Eye className="h-3.5 w-3.5" />
@@ -832,6 +934,7 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
                   conversationId={activeConversation.id}
                   messageId={msg.id}
                   canEdit={canEdit}
+                  onOpenDocuments={onOpenTab ? () => onOpenTab('documents') : undefined}
                 />
               )}
 
@@ -841,7 +944,19 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
                   conversationId={activeConversation.id}
                   messageId={msg.id}
                   canEdit={canEdit}
+                  onOpenPresentations={onOpenTab ? () => onOpenTab('presentations') : undefined}
                 />
+              )}
+
+              {selectedAgent === 'architect' && msg.role === 'assistant' && msg.status === 'ok' && onOpenTab && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTab('architecture')}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-500 hover:bg-indigo-500/20 dark:text-indigo-300"
+                >
+                  <Network className="h-3.5 w-3.5" />
+                  Open Interactive Architecture Diagram
+                </button>
               )}
             </div>
           ))

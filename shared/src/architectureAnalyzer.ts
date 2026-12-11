@@ -50,6 +50,7 @@ function classifyLayer(filePath: string): ArchitectureLayer {
 
   if (
     lower === 'index.html' ||
+    lower.endsWith('/index.html') ||
     /^src\/(app|main|index|server|pipeline)\.[a-z]+$/.test(lower) ||
     base === 'main.py' ||
     base === 'app.py'
@@ -225,15 +226,45 @@ export function analyzeWorkspaceArchitecture(
     const content = file.content;
 
     if (file.language === 'html' || filePath.endsWith('.html')) {
+      const resolveHtmlRef = (rawRef: string): string | null => {
+        const clean = rawRef.split(/[?#]/)[0].trim();
+        if (!clean || /^(?:[a-z]+:|\/\/|#)/i.test(clean)) return null;
+        if (clean.startsWith('/')) {
+          const rootCandidate = clean.replace(/^\/+/, '');
+          return fileKeySet.has(rootCandidate) ? rootCandidate : null;
+        }
+        const stripped = clean.replace(/^\.\//, '');
+        return (
+          resolveRelativeImport(filePath, clean, fileKeySet) ??
+          (fileKeySet.has(stripped) ? stripped : null)
+        );
+      };
+
       for (const m of content.matchAll(/<script[^>]*\bsrc=["']([^"']+)["']/gi)) {
-        const spec = m[1].replace(/^\.\//, '');
-        const resolved = resolveRelativeImport(filePath, spec, fileKeySet) ?? (fileKeySet.has(spec) ? spec : null);
+        const resolved = resolveHtmlRef(m[1]);
         if (resolved) addEdge(filePath, resolved, 'asset', m[1]);
       }
       for (const m of content.matchAll(/<link[^>]*\bhref=["']([^"']+)["']/gi)) {
-        const spec = m[1].replace(/^\.\//, '');
-        const resolved = resolveRelativeImport(filePath, spec, fileKeySet) ?? (fileKeySet.has(spec) ? spec : null);
+        const resolved = resolveHtmlRef(m[1]);
         if (resolved) addEdge(filePath, resolved, 'asset', m[1]);
+      }
+      for (const m of content.matchAll(/<a[^>]*\bhref=["']([^"']+\.html?(?:[?#][^"']*)?)["']/gi)) {
+        const resolved = resolveHtmlRef(m[1]);
+        if (resolved) addEdge(filePath, resolved, 'asset', m[1]);
+      }
+      continue;
+    }
+
+    if (file.language === 'css' || filePath.endsWith('.css')) {
+      for (const m of content.matchAll(/@import\s+(?:url\()?['"]([^'"]+)['"]\)?/gi)) {
+        const spec = m[1].trim();
+        if (spec.startsWith('/')) {
+          const rootCand = spec.replace(/^\/+/, '');
+          if (fileKeySet.has(rootCand)) addEdge(filePath, rootCand, 'asset', spec);
+        } else {
+          const resolved = resolveRelativeImport(filePath, spec, fileKeySet);
+          if (resolved) addEdge(filePath, resolved, 'asset', spec);
+        }
       }
       continue;
     }

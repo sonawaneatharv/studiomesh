@@ -625,8 +625,16 @@ export const PreviewView: React.FC = () => {
   );
 };
 
-export const ArchitectureView: React.FC = () => {
-  return <ArchitectureCanvas />;
+export const ArchitectureView: React.FC<{
+  onOpenFileInCode?: (path: string) => void;
+  onAskArchitect?: (nodePath: string) => void;
+}> = ({ onOpenFileInCode, onAskArchitect }) => {
+  return (
+    <ArchitectureCanvas
+      onOpenFileInCode={onOpenFileInCode}
+      onAskArchitect={onAskArchitect}
+    />
+  );
 };
 
 export const DocumentsView: React.FC = () => {

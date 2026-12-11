@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   Download,
   FileCode2,
   Image as ImageIcon,
@@ -8,6 +9,7 @@ import {
   Network,
   Package,
   RefreshCw,
+  Search,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -57,19 +59,32 @@ interface PositionedNode {
   h: number;
 }
 
-export const ArchitectureCanvas: React.FC = () => {
+export const ArchitectureCanvas: React.FC<{
+  onOpenFileInCode?: (path: string) => void;
+  onAskArchitect?: (nodePath: string) => void;
+}> = ({ onOpenFileInCode, onAskArchitect }) => {
   const { activeRoom, selectFile } = useWorkspace();
   const [graph, setGraph] = useState<ArchitectureGraph>(() =>
     analyzeWorkspaceArchitecture(activeRoom?.files ?? {})
   );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showExternal, setShowExternal] = useState(true);
+  const [showEdgeKinds, setShowEdgeKinds] = useState<{
+    import: boolean;
+    asset: boolean;
+    package: boolean;
+  }>({ import: true, asset: true, package: true });
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 24, y: 24 });
   const [dragging, setDragging] = useState(false);
   const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const autoFittedRoomRef = useRef<string | null>(null);
 
   // Debounced static analysis refresh (700ms) on file edits
   useEffect(() => {
@@ -82,10 +97,16 @@ export const ArchitectureCanvas: React.FC = () => {
     return () => clearTimeout(timer);
   }, [activeRoom?.files, activeRoom?.id]);
 
-  const visibleNodes = useMemo(
-    () => (showExternal ? graph.nodes : graph.nodes.filter((n) => n.kind !== 'external')),
-    [graph.nodes, showExternal]
-  );
+  const visibleNodes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return graph.nodes.filter((n) => {
+      if (!showExternal && n.kind === 'external') return false;
+      if (q && !n.path.toLowerCase().includes(q) && !n.label.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [graph.nodes, showExternal, searchQuery]);
 
   const visibleNodeSet = useMemo(
     () => new Set(visibleNodes.map((n) => n.id)),
@@ -95,16 +116,32 @@ export const ArchitectureCanvas: React.FC = () => {
   const visibleEdges = useMemo(
     () =>
       graph.edges.filter(
-        (e) => visibleNodeSet.has(e.from) && visibleNodeSet.has(e.to)
+        (e) =>
+          visibleNodeSet.has(e.from) &&
+          visibleNodeSet.has(e.to) &&
+          showEdgeKinds[e.kind]
       ),
-    [graph.edges, visibleNodeSet]
+    [graph.edges, visibleNodeSet, showEdgeKinds]
   );
 
+  const nodeDegrees = useMemo(() => {
+    const counts = new Map<string, { in: number; out: number }>();
+    for (const e of visibleEdges) {
+      const fromEntry = counts.get(e.from) ?? { in: 0, out: 0 };
+      fromEntry.out += 1;
+      counts.set(e.from, fromEntry);
+      const toEntry = counts.get(e.to) ?? { in: 0, out: 0 };
+      toEntry.in += 1;
+      counts.set(e.to, toEntry);
+    }
+    return counts;
+  }, [visibleEdges]);
+
   const layout = useMemo(() => {
-    const colWidth = 240;
+    const colWidth = 236;
     const nodeW = 196;
-    const nodeH = 62;
-    const rowGap = 86;
+    const nodeH = 66;
+    const rowGap = 88;
 
     const activeLayers = LAYER_ORDER.filter((layer) =>
       visibleNodes.some((n) => n.layer === layer)
@@ -133,20 +170,62 @@ export const ArchitectureCanvas: React.FC = () => {
     return { activeLayers, positioned, width, height, colWidth };
   }, [visibleNodes]);
 
+  const fitToViewport = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nextZoom = Math.min(
+      1.15,
+      Math.max(
+        0.38,
+        Math.min((rect.width - 32) / layout.width, (rect.height - 32) / layout.height)
+      )
+    );
+    const roundedZoom = Number(nextZoom.toFixed(2));
+    const offsetX = Math.max(16, (rect.width - layout.width * roundedZoom) / 2);
+    const offsetY = Math.max(16, (rect.height - layout.height * roundedZoom) / 2);
+    setZoom(roundedZoom);
+    setPan({ x: Math.round(offsetX), y: Math.round(offsetY) });
+  }, [layout.width, layout.height]);
+
+  useEffect(() => {
+    if (!activeRoom) return;
+    if (autoFittedRoomRef.current !== activeRoom.id) {
+      autoFittedRoomRef.current = activeRoom.id;
+      requestAnimationFrame(fitToViewport);
+    }
+  }, [activeRoom?.id, fitToViewport]);
+
   if (!activeRoom) return null;
 
+  const focusNodeId = hoveredNodeId ?? selectedNodeId;
   const selectedNode = selectedNodeId
     ? graph.nodes.find((n) => n.id === selectedNodeId) ?? null
     : null;
+  const hoveredEdge = hoveredEdgeId
+    ? visibleEdges.find((e) => e.id === hoveredEdgeId) ?? null
+    : null;
 
   const connectedNodeIds = new Set<string>();
-  if (selectedNodeId) {
-    connectedNodeIds.add(selectedNodeId);
+  if (focusNodeId) {
+    connectedNodeIds.add(focusNodeId);
     for (const e of visibleEdges) {
-      if (e.from === selectedNodeId) connectedNodeIds.add(e.to);
-      if (e.to === selectedNodeId) connectedNodeIds.add(e.from);
+      if (e.from === focusNodeId) connectedNodeIds.add(e.to);
+      if (e.to === focusNodeId) connectedNodeIds.add(e.from);
     }
+  } else if (hoveredEdge) {
+    connectedNodeIds.add(hoveredEdge.from);
+    connectedNodeIds.add(hoveredEdge.to);
   }
+
+  const openCodeFile = (path: string) => {
+    if (onOpenFileInCode) {
+      onOpenFileInCode(path);
+    } else {
+      selectFile(path);
+    }
+  };
 
   const handleExportSvg = () => {
     const svgEl = svgRef.current;
@@ -242,6 +321,30 @@ export const ArchitectureCanvas: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter nodes..."
+              className="w-28 rounded-lg border border-zinc-200 bg-zinc-50 py-1 pl-6 pr-2 text-[11px] outline-none focus:border-indigo-500 sm:w-36 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setGraph(analyzeWorkspaceArchitecture(activeRoom.files));
+              requestAnimationFrame(fitToViewport);
+            }}
+            title="Re-analyze workspace & fit view"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <RefreshCw className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+            Sync
+          </button>
+
           <button
             type="button"
             onClick={() => setShowExternal((s) => !s)}
@@ -258,7 +361,7 @@ export const ArchitectureCanvas: React.FC = () => {
           <div className="flex items-center rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
               title="Zoom out"
               className="rounded p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
             >
@@ -269,7 +372,7 @@ export const ArchitectureCanvas: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
               title="Zoom in"
               className="rounded p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
             >
@@ -277,14 +380,12 @@ export const ArchitectureCanvas: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 24, y: 24 });
-              }}
-              title="Reset view"
-              className="rounded p-1 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+              onClick={fitToViewport}
+              title="Fit diagram to screen"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
+              <Maximize2 className="h-3 w-3" />
+              Fit
             </button>
           </div>
 
@@ -310,9 +411,15 @@ export const ArchitectureCanvas: React.FC = () => {
       {/* Canvas + Inspector */}
       <div className="grid min-h-0 flex-1 lg:grid-cols-[1fr_270px]">
         <div
+          ref={viewportRef}
           className={`relative min-h-[360px] overflow-hidden bg-[#09090b] ${
             dragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
+          onWheel={(e) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.1 : -0.1;
+            setZoom((z) => Math.min(2.2, Math.max(0.35, Number((z + delta).toFixed(2)))));
+          }}
           onMouseDown={(e) => {
             if ((e.target as HTMLElement).closest('[data-node-card="true"]')) return;
             setDragging(true);
@@ -413,10 +520,11 @@ export const ArchitectureCanvas: React.FC = () => {
                 const dx = Math.max(40, Math.abs(endX - startX) * 0.45);
                 const d = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
 
-                const isHighlighted =
-                  !selectedNodeId ||
-                  edge.from === selectedNodeId ||
-                  edge.to === selectedNodeId;
+                const isHighlighted = hoveredEdge
+                  ? hoveredEdge.id === edge.id
+                  : !focusNodeId ||
+                    edge.from === focusNodeId ||
+                    edge.to === focusNodeId;
                 const stroke =
                   edge.kind === 'package'
                     ? '#f59e0b'
@@ -431,15 +539,26 @@ export const ArchitectureCanvas: React.FC = () => {
                       : 'url(#arrow-import)';
 
                 return (
-                  <path
+                  <g
                     key={edge.id}
-                    d={d}
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth={isHighlighted ? 2 : 1.2}
-                    strokeOpacity={isHighlighted ? 0.85 : 0.16}
-                    markerEnd={marker}
-                  />
+                    onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                    onMouseLeave={() => setHoveredEdgeId(null)}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setSelectedNodeId(edge.from);
+                    }}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={isHighlighted ? 2.2 : 1.2}
+                      strokeOpacity={isHighlighted ? 0.9 : 0.14}
+                      markerEnd={marker}
+                    />
+                  </g>
                 );
               })}
 
@@ -447,30 +566,38 @@ export const ArchitectureCanvas: React.FC = () => {
               {Array.from(layout.positioned.values()).map(({ node, x, y, w, h }) => {
                 const colors = LAYER_COLORS[node.layer];
                 const isSelected = selectedNodeId === node.id;
-                const dimmed = selectedNodeId && !connectedNodeIds.has(node.id);
+                const isHovered = hoveredNodeId === node.id;
+                const dimmed =
+                  (focusNodeId || hoveredEdge) && !connectedNodeIds.has(node.id);
+                const deg = nodeDegrees.get(node.id) ?? { in: 0, out: 0 };
 
                 return (
                   <g
                     key={node.id}
                     data-node-card="true"
                     transform={`translate(${x}, ${y})`}
-                    opacity={dimmed ? 0.3 : 1}
+                    opacity={dimmed ? 0.25 : 1}
                     style={{ cursor: 'pointer' }}
+                    onMouseEnter={() => setHoveredNodeId(node.id)}
+                    onMouseLeave={() => setHoveredNodeId(null)}
                     onClick={() =>
                       setSelectedNodeId((cur) => (cur === node.id ? null : node.id))
                     }
+                    onDoubleClick={() => {
+                      if (node.kind === 'file') openCodeFile(node.path);
+                    }}
                   >
                     <rect
                       width={w}
                       height={h}
                       rx={10}
                       fill={colors.fill}
-                      stroke={isSelected ? '#ffffff' : colors.stroke}
-                      strokeWidth={isSelected ? 2.5 : 1.4}
+                      stroke={isSelected || isHovered ? '#ffffff' : colors.stroke}
+                      strokeWidth={isSelected ? 2.5 : isHovered ? 2 : 1.4}
                     />
                     <text
                       x={12}
-                      y={24}
+                      y={22}
                       fill="#f4f4f5"
                       fontSize="12"
                       fontWeight="600"
@@ -482,7 +609,7 @@ export const ArchitectureCanvas: React.FC = () => {
                     </text>
                     <text
                       x={12}
-                      y={44}
+                      y={40}
                       fill={colors.badge}
                       fontSize="10"
                       fontFamily="Inter, system-ui, sans-serif"
@@ -491,11 +618,55 @@ export const ArchitectureCanvas: React.FC = () => {
                         ? 'external package'
                         : `${node.language} · ${node.lines}L`}
                     </text>
+                    <text
+                      x={12}
+                      y={55}
+                      fill="#a1a1aa"
+                      fontSize="9"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {`in:${deg.in}  out:${deg.out}${node.exports.length > 0 ? `  exp:${node.exports.length}` : ''}`}
+                    </text>
                   </g>
                 );
               })}
             </g>
           </svg>
+
+          {/* Interactive Legend & Live Hover Tooltip */}
+          <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 text-[10px] backdrop-blur">
+              {(
+                [
+                  { kind: 'import', label: 'JS/PY Imports', color: 'bg-indigo-400 text-indigo-300' },
+                  { kind: 'asset', label: 'HTML/CSS Assets', color: 'bg-emerald-400 text-emerald-300' },
+                  { kind: 'package', label: 'Packages', color: 'bg-amber-400 text-amber-300' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  onClick={() =>
+                    setShowEdgeKinds((prev) => ({ ...prev, [item.kind]: !prev[item.kind] }))
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition ${
+                    showEdgeKinds[item.kind] ? 'opacity-100' : 'opacity-40 line-through'
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${item.color.split(' ')[0]}`} />
+                  <span className={item.color.split(' ')[1]}>{item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur">
+              {hoveredEdge
+                ? `${hoveredEdge.from} → ${hoveredEdge.to.replace(/^pkg:/, '')} (${hoveredEdge.kind}: ${hoveredEdge.rawSpecifier})`
+                : hoveredNodeId
+                  ? `${hoveredNodeId} · Click to inspect · Double-click to edit`
+                  : 'Drag to pan · Scroll to zoom · Click node to highlight paths'}
+            </div>
+          </div>
         </div>
 
         {/* Right Inspector Panel */}
@@ -510,14 +681,26 @@ export const ArchitectureCanvas: React.FC = () => {
                   {selectedNode.path}
                 </h3>
                 {selectedNode.kind === 'file' && (
-                  <button
-                    type="button"
-                    onClick={() => selectFile(selectedNode.path)}
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
-                  >
-                    <FileCode2 className="h-3.5 w-3.5" />
-                    Open in Code Editor
-                  </button>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openCodeFile(selectedNode.path)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" />
+                      Open Code
+                    </button>
+                    {onAskArchitect && (
+                      <button
+                        type="button"
+                        onClick={() => onAskArchitect(selectedNode.path)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-medium text-indigo-400 hover:bg-indigo-500/20"
+                      >
+                        <Bot className="h-3.5 w-3.5" />
+                        Ask Architect AI
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

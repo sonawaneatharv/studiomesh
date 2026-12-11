@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { WorkspaceTab } from '../../../shared/src/index.ts';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { AgentPanel } from './AgentPanel';
+import { AgentPanel, type AgentJumpRequest } from './AgentPanel';
 import { CodeEditorPane } from './CodeEditorPane';
 import { FileExplorer } from './FileExplorer';
 import { QuickOpenModal } from './QuickOpenModal';
@@ -60,6 +60,7 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
     connectionState,
     syncStatusMessage,
     createFile,
+    selectFile,
   } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('code');
@@ -70,6 +71,16 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
   const [quickOpen, setQuickOpen] = useState(false);
   const [roomSwitcherOpen, setRoomSwitcherOpen] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [agentJumpRequest, setAgentJumpRequest] = useState<AgentJumpRequest | null>(null);
+
+  const handleAskArchitect = (nodePath: string) => {
+    setRightOpen(true);
+    setAgentJumpRequest({
+      id: Date.now(),
+      agent: 'architect',
+      prompt: `Explain the architecture role, incoming/outgoing imports, and improvements for ${nodePath}.`,
+    });
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -398,7 +409,15 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
             />
           )}
           {activeTab === 'preview' && <PreviewView />}
-          {activeTab === 'architecture' && <ArchitectureView />}
+          {activeTab === 'architecture' && (
+            <ArchitectureView
+              onOpenFileInCode={(filePath) => {
+                selectFile(filePath);
+                setActiveTab('code');
+              }}
+              onAskArchitect={handleAskArchitect}
+            />
+          )}
           {activeTab === 'documents' && <DocumentsView />}
           {activeTab === 'presentations' && <PresentationsView />}
         </main>
@@ -407,8 +426,9 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
         {rightOpen && (
           <aside className="hidden w-80 shrink-0 border-l border-zinc-200 lg:block xl:w-96 dark:border-zinc-800/80">
             <AgentPanel
-              onOpenPreview={() => {
-                setActiveTab('preview');
+              jumpRequest={agentJumpRequest}
+              onOpenTab={(tab) => {
+                setActiveTab(tab);
                 setMobilePanel('none');
               }}
             />
@@ -453,8 +473,9 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
                 </div>
               ) : (
                 <AgentPanel
-                  onOpenPreview={() => {
-                    setActiveTab('preview');
+                  jumpRequest={agentJumpRequest}
+                  onOpenTab={(tab) => {
+                    setActiveTab(tab);
                     setMobilePanel('none');
                   }}
                 />
