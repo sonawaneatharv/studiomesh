@@ -108,10 +108,10 @@ function buildSandboxedPreviewHtml(
     return `<style data-preview-source="${resolved}">\n${files[resolved].content}\n</style>`;
   });
 
-  // Build inline module registry for relative JS imports so ES modules work inside srcDoc
+  // Build inline module registry for JS, CSS, and JSON imports so modules work inside srcDoc
   const moduleMap: Record<string, string> = {};
   for (const [path, file] of Object.entries(files)) {
-    if (/\.(js|mjs)$/i.test(path)) {
+    if (/\.(js|mjs|css|json)$/i.test(path)) {
       moduleMap[path] = file.content;
     }
   }
@@ -226,6 +226,21 @@ function buildSandboxedPreviewHtml(
     if (cache[path]) return cache[path];
     var source = modules[path];
     if (source === undefined) throw new Error('Module not found: ' + path);
+    if (/\\.css$/i.test(path)) {
+      var styleEl = document.createElement('style');
+      styleEl.setAttribute('data-preview-css', path);
+      styleEl.textContent = source;
+      (document.head || document.documentElement).appendChild(styleEl);
+      var cssExports = { default: source };
+      cache[path] = cssExports;
+      return cssExports;
+    }
+    if (/\\.json$/i.test(path)) {
+      var jsonData = JSON.parse(source);
+      var jsonExports = { default: jsonData };
+      cache[path] = jsonExports;
+      return jsonExports;
+    }
     var exports = {};
     cache[path] = exports;
     var fn = new Function('exports', '__req', transformSource(path, source));
@@ -446,22 +461,31 @@ export const PreviewView: React.FC = () => {
           <Eye className="h-4 w-4 text-indigo-400" />
           <span>Sandboxed Preview</span>
           {preview.htmlEntries.length > 0 && (
-            <select
-              aria-label="Preview HTML entry page"
-              value={preview.entryPath}
-              onChange={(e) => {
-                setLogs([]);
-                setSelectedEntry(e.target.value);
-              }}
-              className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-            >
-              {preview.htmlEntries.map((entry) => (
-                <option key={entry} value={entry}>
-                  {entry}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] uppercase tracking-wide text-zinc-400">Entry</span>
+              <select
+                aria-label="Preview HTML entry page"
+                value={preview.entryPath}
+                onChange={(e) => {
+                  setLogs([]);
+                  setSelectedEntry(e.target.value);
+                }}
+                className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                {preview.htmlEntries.map((entry) => (
+                  <option key={entry} value={entry}>
+                    {entry}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
+          <span
+            title="All workspace CSS and JS modules imported from this HTML entry run bundled inside this isolated sandbox."
+            className="rounded bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400"
+          >
+            {Object.keys(activeRoom.files).filter((p) => /\.(css|js|mjs|json)$/i.test(p)).length} linked assets
+          </span>
           <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-500">
             isolated null-origin
           </span>
