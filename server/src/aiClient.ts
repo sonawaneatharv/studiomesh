@@ -22,6 +22,7 @@ export interface StructuredModelRequest {
   apiKeyOverride?: string;
   model?: string;
   tools?: Array<{ type: 'google_search' }>;
+  maxModelAttempts?: number;
 }
 
 export interface AiProvider {
@@ -163,7 +164,7 @@ export class GeminiAiProvider implements AiProvider {
     }
 
     const primaryModel = req.model || getDefaultModel();
-    const candidates = Array.from(
+    const allCandidates = Array.from(
       new Set([
         primaryModel,
         'gemini-3.5-flash-lite',
@@ -172,6 +173,10 @@ export class GeminiAiProvider implements AiProvider {
         'gemini-3.6-flash',
       ])
     );
+    const candidates =
+      typeof req.maxModelAttempts === 'number' && req.maxModelAttempts > 0
+        ? allCandidates.slice(0, req.maxModelAttempts)
+        : allCandidates;
 
     let lastError: unknown;
     let rateLimitedErr: AiGatewayError | null = null;

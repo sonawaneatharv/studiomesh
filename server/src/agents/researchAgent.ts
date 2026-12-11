@@ -243,6 +243,7 @@ export async function runResearchAgentTurn(opts: {
       schema: RESEARCH_SCHEMA,
       apiKeyOverride: opts.apiKeyOverride,
       tools: [{ type: 'google_search' }],
+      maxModelAttempts: 1,
     });
     data = primaryResult.data;
     groundedCitations = primaryResult.citations;
@@ -275,20 +276,41 @@ export async function runResearchAgentTurn(opts: {
       .filter(Boolean)
       .join('\n');
 
-    const fallbackResult = await opts.provider.generateStructuredJson<ResearchModelOutput>({
-      systemInstruction: [
-        'You are the StudioMesh Research Agent helping a student engineering team.',
-        'Synthesize findings strictly from the VERIFIED LIVE SEARCH RESULTS and any UPLOADED MATERIAL provided.',
-        'Every URL in citations and every claim in sourcedFacts MUST come directly from the provided sources (never invent or guess URLs).',
-        'Put your synthesis, comparisons, and recommendations in generatedExplanation.',
-      ].join(' '),
-      input: fallbackInput,
-      schema: RESEARCH_SCHEMA,
-      apiKeyOverride: opts.apiKeyOverride,
-    });
+    try {
+      const fallbackResult = await opts.provider.generateStructuredJson<ResearchModelOutput>({
+        systemInstruction: [
+          'You are the StudioMesh Research Agent helping a student engineering team.',
+          'Synthesize findings strictly from the VERIFIED LIVE SEARCH RESULTS and any UPLOADED MATERIAL provided.',
+          'Every URL in citations and every claim in sourcedFacts MUST come directly from the provided sources (never invent or guess URLs).',
+          'Put your synthesis, comparisons, and recommendations in generatedExplanation.',
+        ].join(' '),
+        input: fallbackInput,
+        schema: RESEARCH_SCHEMA,
+        apiKeyOverride: opts.apiKeyOverride,
+      });
 
-    data = fallbackResult.data;
-    groundedCitations = [...verifiedSources, ...(fallbackResult.citations ?? [])];
+      data = fallbackResult.data;
+      groundedCitations = [...verifiedSources, ...(fallbackResult.citations ?? [])];
+    } catch (fallbackErr) {
+      if (
+        fallbackErr instanceof AiGatewayError &&
+        fallbackErr.code === 'RATE_LIMITED' &&
+        verifiedSources.length > 0
+      ) {
+        data = {
+          sourcedFacts: verifiedSources.map((s, idx) => ({
+            claim: `${s.title}: ${s.snippet}`,
+            sourceIndex: idx,
+          })),
+          citations: verifiedSources,
+          generatedExplanation:
+            'Live verifiable sources were retrieved directly from public search APIs, while Gemini AI synthesis hit a temporary rate limit. Wait ~60 seconds (or add a session BYOK key) and resend if you want an AI comparison summary.',
+        };
+        groundedCitations = verifiedSources;
+      } else {
+        throw fallbackErr;
+      }
+    }
   }
 
   const mergedCitations: AgentCitation[] = [];
