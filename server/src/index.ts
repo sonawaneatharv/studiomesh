@@ -70,6 +70,7 @@ export function createAppServer(dataDir?: string, aiProvider: AiProvider = new G
       ok: true,
       service: 'studiomesh-server',
       phase: 6,
+      storage: store.storageMode,
       timestamp: new Date().toISOString(),
     });
   });
@@ -741,13 +742,24 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   const { server, store } = createAppServer();
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[StudioMesh Server] Listening on http://0.0.0.0:${PORT}`);
-  });
+  store
+    .init()
+    .then(() => {
+      server.listen(PORT, '0.0.0.0', () => {
+        console.log(
+          `[StudioMesh Server] Listening on http://0.0.0.0:${PORT} (storage=${store.storageMode})`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('[StudioMesh Server] Failed to initialize room store:', err);
+      process.exit(1);
+    });
 
   const shutdown = () => {
-    store.flushAll();
-    server.close(() => process.exit(0));
+    void store.closeAsync().finally(() => {
+      server.close(() => process.exit(0));
+    });
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

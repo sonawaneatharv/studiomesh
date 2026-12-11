@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Pool } from 'pg';
 import * as Y from 'yjs';
 import type {
   AgentConversation,
@@ -113,17 +114,90 @@ function createEmptyConversations(): Record<AgentId, AgentConversation[]> {
 export class RoomStore {
   private readonly dataDir: string;
   private readonly activeRooms = new Map<string, LoadedRoom>();
+  private readonly pool: Pool | null = null;
+  private readonly pendingDbWrites = new Set<Promise<void>>();
   private closed = false;
 
-  constructor(dataDir?: string) {
+  constructor(dataDir?: string, databaseUrl = process.env.DATABASE_URL) {
     this.dataDir =
       dataDir ?? path.resolve(process.cwd(), process.env.DATA_DIR || 'data/rooms');
     fs.mkdirSync(this.dataDir, { recursive: true });
+
+    const cleanDbUrl = databaseUrl?.trim();
+    if (cleanDbUrl) {
+      this.pool = new Pool({
+        connectionString: cleanDbUrl,
+        ssl: /localhost|127\.0\.0\.1/.test(cleanDbUrl)
+          ? undefined
+          : { rejectUnauthorized: false },
+      });
+    }
+  }
+
+  get storageMode(): 'postgres' | 'disk' {
+    return this.pool ? 'postgres' : 'disk';
+  }
+
+  async init(): Promise<void> {
+    if (!this.pool) return;
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS studiomesh_rooms (
+        id TEXT PRIMARY KEY,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      )
+    `);
+    const res = await this.pool.query<{ id: string; data: PersistedRoomRecord }>(
+      'SELECT id, data FROM studiomesh_rooms'
+    );
+    for (const row of res.rows) {
+      if (row.data && !this.activeRooms.has(row.id)) {
+        this.hydrateRecord(row.data);
+      }
+    }
+    console.log(`[RoomStore] Loaded ${res.rows.length} persisted room(s) from PostgreSQL.`);
   }
 
   private roomFilePath(roomId: string): string {
     const safeId = roomId.replace(/[^a-zA-Z0-9_-]/g, '');
     return path.join(this.dataDir, `${safeId}.json`);
+  }
+
+  private hydrateRecord(record: PersistedRoomRecord): LoadedRoom {
+    const doc = new Y.Doc();
+    if (record.yDocUpdateBase64) {
+      const update = Buffer.from(record.yDocUpdateBase64, 'base64');
+      Y.applyUpdate(doc, new Uint8Array(update));
+    }
+    record.members = record.members.map((m) => ({ ...m, online: false }));
+    const loaded: LoadedRoom = { record, doc };
+    doc.on('update', () => {
+      this.schedulePersist(record.id);
+    });
+    this.activeRooms.set(record.id, loaded);
+    return loaded;
+  }
+
+  private enqueueDbWrite(record: PersistedRoomRecord): void {
+    if (!this.pool) return;
+    const payload = JSON.stringify(record);
+    const writePromise = this.pool
+      .query(
+        `INSERT INTO studiomesh_rooms (id, updated_at, data)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (id) DO UPDATE
+         SET updated_at = EXCLUDED.updated_at,
+             data = EXCLUDED.data`,
+        [record.id, record.updatedAt, payload]
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        console.error(`[RoomStore] Postgres persist failed for ${record.id}:`, err);
+      })
+      .finally(() => {
+        this.pendingDbWrites.delete(writePromise);
+      });
+    this.pendingDbWrites.add(writePromise);
   }
 
   private persistNow(loaded: LoadedRoom): void {
@@ -135,6 +209,7 @@ export class RoomStore {
     const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(record, null, 2), 'utf8');
     fs.renameSync(tmpPath, filePath);
+    this.enqueueDbWrite(record);
   }
 
   schedulePersist(roomId: string): void {
@@ -178,6 +253,16 @@ export class RoomStore {
     this.activeRooms.clear();
   }
 
+  async closeAsync(): Promise<void> {
+    this.close();
+    if (this.pendingDbWrites.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingDbWrites));
+    }
+    if (this.pool) {
+      await this.pool.end().catch(() => undefined);
+    }
+  }
+
   getOrLoadRoom(roomId: string): LoadedRoom | null {
     const cached = this.activeRooms.get(roomId);
     if (cached) return cached;
@@ -190,19 +275,7 @@ export class RoomStore {
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const record = JSON.parse(raw) as PersistedRoomRecord;
-      const doc = new Y.Doc();
-      if (record.yDocUpdateBase64) {
-        const update = Buffer.from(record.yDocUpdateBase64, 'base64');
-        Y.applyUpdate(doc, new Uint8Array(update));
-      }
-      // Reset online flags cleanly on cold load until WebSockets connect
-      record.members = record.members.map((m) => ({ ...m, online: false }));
-      const loaded: LoadedRoom = { record, doc };
-      doc.on('update', () => {
-        this.schedulePersist(record.id);
-      });
-      this.activeRooms.set(record.id, loaded);
-      return loaded;
+      return this.hydrateRecord(record);
     } catch (err) {
       console.error(`[RoomStore] Failed loading room ${roomId}:`, err);
       return null;
