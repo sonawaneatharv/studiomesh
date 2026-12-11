@@ -228,6 +228,7 @@ export interface ResolveProposalRequest {
 export interface ResolveProposalResponse {
   conversation: AgentConversation;
   appliedPath?: string;
+  appliedPaths?: string[];
 }
 
 export * from './architectureAnalyzer.js';

@@ -26,23 +26,240 @@ interface PreviewLogEntry {
   message: string;
 }
 
-function buildSandboxedPreviewHtml(files: Record<string, WorkspaceFile>): {
+function hashString(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function normalizePreviewRef(baseFile: string, ref: string): string | null {
+  const trimmed = ref.trim();
+  if (!trimmed || /^(?:[a-z]+:|\/\/|#|data:|blob:|mailto:)/i.test(trimmed)) {
+    return null;
+  }
+  const withoutQuery = trimmed.split(/[?#]/)[0];
+  if (!withoutQuery) return null;
+
+  const isRootRelative = withoutQuery.startsWith('/');
+  const parts = isRootRelative ? [] : baseFile.split('/').slice(0, -1);
+  for (const seg of withoutQuery.replace(/^\/+/, '').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') parts.pop();
+    else parts.push(seg);
+  }
+  return parts.join('/');
+}
+
+function resolveFileKey(files: Record<string, WorkspaceFile>, path: string | null): string | null {
+  if (!path) return null;
+  if (files[path]) return path;
+  if (files[`${path}.js`]) return `${path}.js`;
+  if (files[`${path}.mjs`]) return `${path}.mjs`;
+  if (files[`${path}/index.html`]) return `${path}/index.html`;
+  return null;
+}
+
+function buildSandboxedPreviewHtml(
+  files: Record<string, WorkspaceFile>,
+  requestedEntry = 'index.html'
+): {
   supported: boolean;
   html: string;
+  entryPath: string;
+  htmlEntries: string[];
+  hash: string;
   reason?: string;
 } {
-  const indexHtml = files['index.html'];
-  if (!indexHtml) {
+  const htmlEntries = Object.keys(files)
+    .filter((p) => /\.html?$/i.test(p))
+    .sort((a, b) => (a === 'index.html' ? -1 : b === 'index.html' ? 1 : a.localeCompare(b)));
+
+  const entryFile = files[requestedEntry]
+    ? files[requestedEntry]
+    : htmlEntries.length > 0
+      ? files[htmlEntries[0]]
+      : undefined;
+
+  if (!entryFile) {
     return {
       supported: false,
       html: '',
-      reason: 'No index.html found in this workspace. Web preview renders HTML/CSS/JS projects.',
+      entryPath: '',
+      htmlEntries,
+      hash: 'none',
+      reason: 'No HTML file found in this workspace. Web preview renders HTML/CSS/JS projects.',
     };
   }
 
-  let html = indexHtml.content;
+  const entryPath = entryFile.path;
+  let html = entryFile.content;
 
-  // Inject console & runtime error bridge inside sandboxed iframe
+  // Inline local stylesheets referenced via <link rel="stylesheet" href="...">
+  html = html.replace(/<link\b[^>]*href=["']([^"']+)["'][^>]*>/gi, (match, href: string) => {
+    const candidate = normalizePreviewRef(entryPath, href);
+    const resolved = resolveFileKey(files, candidate);
+    if (!resolved) return match;
+    if (!/rel=["']stylesheet["']/i.test(match) && !/\.css$/i.test(resolved)) {
+      return match;
+    }
+    return `<style data-preview-source="${resolved}">\n${files[resolved].content}\n</style>`;
+  });
+
+  // Build inline module registry for relative JS imports so ES modules work inside srcDoc
+  const moduleMap: Record<string, string> = {};
+  for (const [path, file] of Object.entries(files)) {
+    if (/\.(js|mjs)$/i.test(path)) {
+      moduleMap[path] = file.content;
+    }
+  }
+  const encodedModules = JSON.stringify(moduleMap).replace(/<\/script/gi, '<\\/script');
+
+  const moduleRuntime = `<script>
+(function() {
+  var modules = ${encodedModules};
+  var cache = {};
+  function resolvePath(base, rel) {
+    var clean = String(rel || '').split(/[?#]/)[0];
+    var parts = clean.charAt(0) === '/' ? [] : String(base || '').split('/').slice(0, -1);
+    var segs = clean.replace(/^\\/+/, '').split('/');
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    var joined = parts.join('/');
+    if (modules[joined] !== undefined) return joined;
+    if (modules[joined + '.js'] !== undefined) return joined + '.js';
+    if (modules[joined + '.mjs'] !== undefined) return joined + '.mjs';
+    return joined;
+  }
+  function mapNamedBindings(names) {
+    return names.replace(/\\b([a-zA-Z0-9_$]+)\\s+as\\s+([a-zA-Z0-9_$]+)\\b/g, '$1: $2');
+  }
+  function transformSource(path, source) {
+    var exportNames = [];
+    var exportBlocks = [];
+    var transformed = String(source)
+      .replace(/import\\s+([a-zA-Z0-9_$]+)\\s*,\\s*\\{([^}]+)\\}\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, defName, names, spec) {
+        var depPath = JSON.stringify(resolvePath(path, spec));
+        return 'var __m_' + defName + ' = __req(' + depPath + '); var ' + defName + ' = __m_' + defName + '.default; var {' + mapNamedBindings(names) + '} = __m_' + defName + ';';
+      })
+      .replace(/import\\s+\\*\\s+as\\s+([a-zA-Z0-9_$]+)\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, alias, spec) {
+        var depPath = resolvePath(path, spec);
+        return 'var ' + alias + ' = __req(' + JSON.stringify(depPath) + ');';
+      })
+      .replace(/import\\s+\\{([^}]+)\\}\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, names, spec) {
+        var depPath = resolvePath(path, spec);
+        return 'var {' + mapNamedBindings(names) + '} = __req(' + JSON.stringify(depPath) + ');';
+      })
+      .replace(/import\\s+([a-zA-Z0-9_$]+)\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, defName, spec) {
+        var depPath = resolvePath(path, spec);
+        return 'var ' + defName + ' = __req(' + JSON.stringify(depPath) + ').default;';
+      })
+      .replace(/import\\s+['"]([^'"]+)['"];?/g, function(_, spec) {
+        var depPath = resolvePath(path, spec);
+        return '__req(' + JSON.stringify(depPath) + ');';
+      })
+      .replace(/export\\s+default\\s+/g, 'exports.default = ')
+      .replace(/export\\s+async\\s+function\\s+([a-zA-Z0-9_$]+)/g, function(_, name) {
+        exportNames.push(name);
+        return 'async function ' + name;
+      })
+      .replace(/export\\s+function\\s+([a-zA-Z0-9_$]+)/g, function(_, name) {
+        exportNames.push(name);
+        return 'function ' + name;
+      })
+      .replace(/export\\s+class\\s+([a-zA-Z0-9_$]+)/g, function(_, name) {
+        exportNames.push(name);
+        return 'class ' + name;
+      })
+      .replace(/export\\s+(?:const|let|var)\\s+([a-zA-Z0-9_$]+)/g, function(_, name) {
+        exportNames.push(name);
+        return 'var ' + name;
+      })
+      .replace(/export\\s+\\{([^}]+)\\};?/g, function(_, list) {
+        exportBlocks.push(list);
+        return '';
+      });
+    for (var i = 0; i < exportNames.length; i++) {
+      var n = exportNames[i];
+      transformed += '\\nexports[' + JSON.stringify(n) + '] = ' + n + ';';
+    }
+    for (var j = 0; j < exportBlocks.length; j++) {
+      var items = exportBlocks[j].split(',');
+      for (var k = 0; k < items.length; k++) {
+        var item = items[k].trim();
+        if (!item) continue;
+        var aliasMatch = item.match(/^([a-zA-Z0-9_$]+)\\s+as\\s+([a-zA-Z0-9_$]+)$/);
+        if (aliasMatch) {
+          transformed += '\\nexports[' + JSON.stringify(aliasMatch[2]) + '] = ' + aliasMatch[1] + ';';
+        } else {
+          transformed += '\\nexports[' + JSON.stringify(item) + '] = ' + item + ';';
+        }
+      }
+    }
+    return transformed;
+  }
+  function loadModule(path) {
+    if (cache[path]) return cache[path];
+    var source = modules[path];
+    if (source === undefined) throw new Error('Module not found: ' + path);
+    var exports = {};
+    cache[path] = exports;
+    var fn = new Function('exports', '__req', transformSource(path, source));
+    fn(exports, loadModule);
+    return exports;
+  }
+  window.__smRunModule = function(path) {
+    try {
+      return loadModule(path);
+    } catch (err) {
+      console.error('Preview runtime error (' + path + '): ' + (err && err.message ? err.message : String(err)));
+    }
+  };
+  window.__smRunInlineModule = function(basePath, code) {
+    try {
+      var exports = {};
+      var fn = new Function('exports', '__req', transformSource(basePath, code));
+      fn(exports, loadModule);
+    } catch (err) {
+      console.error('Preview inline script error: ' + (err && err.message ? err.message : String(err)));
+    }
+  };
+})();
+<\\/script>`;
+
+  let needsRuntime = false;
+  html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (match, attrs: string, body: string) => {
+    const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    const scriptType = typeMatch ? typeMatch[1].toLowerCase() : '';
+    if (scriptType && !/javascript|module/.test(scriptType)) {
+      return match;
+    }
+
+    const srcMatch = attrs.match(/\bsrc=["']([^"']+)["']/i);
+    if (srcMatch) {
+      const candidate = normalizePreviewRef(entryPath, srcMatch[1]);
+      const resolved = resolveFileKey(files, candidate);
+      if (!resolved) return match;
+      needsRuntime = true;
+      return `<script>window.__smRunModule(${JSON.stringify(resolved)});</script>`;
+    }
+
+    if (scriptType === 'module' || /\b(?:import|export)\s/.test(body)) {
+      needsRuntime = true;
+      const encodedInline = JSON.stringify(body).replace(/<\/script/gi, '<\\/script');
+      return `<script>window.__smRunInlineModule(${JSON.stringify(entryPath)}, ${encodedInline});</script>`;
+    }
+
+    return match;
+  });
+
+  // Inject console, runtime error, and local HTML link bridge inside sandboxed iframe
   const consoleBridge = `<script>
 (function() {
   function emit(level, args) {
@@ -67,101 +284,42 @@ function buildSandboxedPreviewHtml(files: Record<string, WorkspaceFile>): {
   window.addEventListener('unhandledrejection', function(ev) {
     emit('error', ['Unhandled promise rejection: ' + (ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason))]);
   });
+  document.addEventListener('click', function(ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!el) return;
+    var href = el.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#' || /^(?:https?:|mailto:|tel:|javascript:)/i.test(href)) return;
+    if (/\\.html?(?:[?#].*)?$/i.test(href)) {
+      ev.preventDefault();
+      window.parent.postMessage({ source: 'studiomesh-preview-nav', href: href }, '*');
+    }
+  });
 })();
 <\\/script>`;
 
+  const injectedHeadScripts =
+    consoleBridge.replace('<\\/script>', '</script>') +
+    (needsRuntime ? `\n${moduleRuntime.replace('<\\/script>', '</script>')}` : '');
+
   if (/<head[^>]*>/i.test(html)) {
-    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${consoleBridge.replace('<\\/script>', '</script>')}`);
+    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${injectedHeadScripts}`);
   } else {
-    html = `${consoleBridge.replace('<\\/script>', '</script>')}\n${html}`;
+    html = `${injectedHeadScripts}\n${html}`;
   }
 
-  // Inline local stylesheets referenced via <link rel="stylesheet" href="...">
-  html = html.replace(
-    /<link\s+[^>]*href=["']([^"']+)["'][^>]*>/gi,
-    (match, href: string) => {
-      const cleanPath = href.replace(/^\.\//, '');
-      const cssFile = files[cleanPath];
-      if (!cssFile) return match;
-      return `<style>\n${cssFile.content}\n</style>`;
-    }
-  );
-
-  // Build inline module registry for relative JS imports so ES modules work inside srcDoc
-  const jsFiles = Object.entries(files).filter(([p]) => /\.(js|mjs)$/i.test(p));
-  const moduleMap: Record<string, string> = {};
-  for (const [path, file] of jsFiles) {
-    moduleMap[path] = file.content;
-  }
-
-  html = html.replace(
-    /<script\s+[^>]*src=["']([^"']+)["'][^>]*><\/script>/gi,
-    (match, src: string) => {
-      const cleanPath = src.replace(/^\.\//, '');
-      if (!files[cleanPath]) return match;
-
-      const encodedModules = JSON.stringify(moduleMap).replace(/<\/script/gi, '<\\/script');
-      return `<script>
-(function() {
-  const modules = ${encodedModules};
-  const cache = {};
-  function resolvePath(base, rel) {
-    const parts = base.split('/').slice(0, -1);
-    for (const seg of rel.split('/')) {
-      if (seg === '.' || !seg) continue;
-      if (seg === '..') parts.pop();
-      else parts.push(seg);
-    }
-    return parts.join('/');
-  }
-  function loadModule(path) {
-    if (cache[path]) return cache[path];
-    const source = modules[path];
-    if (!source) throw new Error('Module not found: ' + path);
-    const exports = {};
-    cache[path] = exports;
-    let transformed = source
-      .replace(/import\\s+\\*\\s+as\\s+([a-zA-Z0-9_$]+)\\s+from\\s+['"]([^'"]+)['"];?/g, (_, alias, spec) => {
-        const depPath = resolvePath(path, spec);
-        return 'const ' + alias + ' = __req(' + JSON.stringify(depPath) + ');';
-      })
-      .replace(/import\\s+\\{([^}]+)\\}\\s+from\\s+['"]([^'"]+)['"];?/g, (_, names, spec) => {
-        const depPath = resolvePath(path, spec);
-        return 'const {' + names + '} = __req(' + JSON.stringify(depPath) + ');';
-      })
-      .replace(/import\\s+([a-zA-Z0-9_$]+)\\s+from\\s+['"]([^'"]+)['"];?/g, (_, defName, spec) => {
-        const depPath = resolvePath(path, spec);
-        return 'const ' + defName + ' = __req(' + JSON.stringify(depPath) + ').default;';
-      })
-      .replace(/export\\s+default\\s+/g, 'exports.default = ')
-      .replace(/export\\s+function\\s+([a-zA-Z0-9_]+)/g, 'function $1')
-      .replace(/export\\s+const\\s+([a-zA-Z0-9_]+)/g, 'const $1')
-      .replace(/export\\s+let\\s+([a-zA-Z0-9_]+)/g, 'let $1');
-    const exportNames = [];
-    for (const m of source.matchAll(/export\\s+(?:function|const|let)\\s+([a-zA-Z0-9_]+)/g)) {
-      exportNames.push(m[1]);
-    }
-    transformed += '\\n' + exportNames.map((n) => 'exports[' + JSON.stringify(n) + '] = ' + n + ';').join('\\n');
-    const fn = new Function('exports', '__req', transformed);
-    fn(exports, loadModule);
-    return exports;
-  }
-  try {
-    loadModule(${JSON.stringify(cleanPath)});
-  } catch (err) {
-    console.error('Preview runtime error: ' + err.message);
-  }
-})();
-</script>`;
-    }
-  );
-
-  return { supported: true, html };
+  return {
+    supported: true,
+    html,
+    entryPath,
+    htmlEntries,
+    hash: hashString(html),
+  };
 }
 
 export const PreviewView: React.FC = () => {
   const { activeRoom } = useWorkspace();
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [selectedEntry, setSelectedEntry] = useState<string>('index.html');
   const [refreshSeed, setRefreshSeed] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [logs, setLogs] = useState<PreviewLogEntry[]>([]);
@@ -175,7 +333,17 @@ export const PreviewView: React.FC = () => {
         source?: string;
         level?: 'log' | 'warn' | 'error';
         message?: string;
+        href?: string;
       } | null;
+      if (data?.source === 'studiomesh-preview-nav' && typeof data.href === 'string' && activeRoom) {
+        const candidate = normalizePreviewRef(selectedEntry, data.href);
+        const resolved = resolveFileKey(activeRoom.files, candidate);
+        if (resolved) {
+          setLogs([]);
+          setSelectedEntry(resolved);
+        }
+        return;
+      }
       if (data?.source !== 'studiomesh-preview' || typeof data.message !== 'string') return;
       const lvl = data.level === 'warn' || data.level === 'error' ? data.level : 'log';
       setLogs((prev) => [
@@ -186,12 +354,14 @@ export const PreviewView: React.FC = () => {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [activeRoom, selectedEntry]);
 
   const preview = useMemo(() => {
-    if (!activeRoom) return { supported: false, html: '' };
-    return buildSandboxedPreviewHtml(activeRoom.files);
-  }, [activeRoom, refreshSeed]);
+    if (!activeRoom) {
+      return { supported: false, html: '', entryPath: '', htmlEntries: [] as string[], hash: 'empty' };
+    }
+    return buildSandboxedPreviewHtml(activeRoom.files, selectedEntry);
+  }, [activeRoom, selectedEntry, refreshSeed]);
 
   if (!activeRoom) return null;
 
@@ -208,6 +378,23 @@ export const PreviewView: React.FC = () => {
         <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
           <Eye className="h-4 w-4 text-indigo-400" />
           <span>Sandboxed Preview</span>
+          {preview.htmlEntries.length > 0 && (
+            <select
+              aria-label="Preview HTML entry page"
+              value={preview.entryPath}
+              onChange={(e) => {
+                setLogs([]);
+                setSelectedEntry(e.target.value);
+              }}
+              className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+            >
+              {preview.htmlEntries.map((entry) => (
+                <option key={entry} value={entry}>
+                  {entry}
+                </option>
+              ))}
+            </select>
+          )}
           <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-500">
             isolated null-origin
           </span>
@@ -285,7 +472,7 @@ export const PreviewView: React.FC = () => {
         {preview.supported ? (
           <iframe
             ref={iframeRef}
-            key={refreshSeed}
+            key={`${preview.entryPath}:${refreshSeed}:${preview.hash}`}
             title="Workspace Preview"
             sandbox="allow-scripts"
             srcDoc={preview.html}

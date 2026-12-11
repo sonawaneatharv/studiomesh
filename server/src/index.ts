@@ -507,6 +507,61 @@ export function createAppServer(dataDir?: string, aiProvider: AiProvider = new G
     });
   });
 
+  app.post('/api/rooms/:roomId/agents/coding/proposals/resolve-all', (req, res) => {
+    const { roomId } = req.params;
+    const member = store.authenticateMember(roomId, getToken(req));
+    if (!member) {
+      res.status(401).json({ error: 'Valid room member token required.' });
+      return;
+    }
+    if (member.role === 'viewer') {
+      res.status(403).json({ error: 'Viewers cannot approve or apply workspace edits.' });
+      return;
+    }
+    const loaded = store.getOrLoadRoom(roomId);
+    if (!loaded) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    const { conversationId, messageId, decision } = (req.body ?? {}) as {
+      conversationId?: string;
+      messageId?: string;
+      decision?: 'approve' | 'reject';
+    };
+    if (decision !== 'approve' && decision !== 'reject') {
+      res.status(400).json({ error: 'Decision must be approve or reject.' });
+      return;
+    }
+    const conv = (loaded.record.agentConversations.coding ?? []).find(
+      (c) => c.id === conversationId
+    );
+    const msg = conv?.messages.find((m) => m.id === messageId);
+    if (!conv || !msg?.proposals?.length) {
+      res.status(404).json({ error: 'Proposals not found.' });
+      return;
+    }
+    const pending = msg.proposals.filter((p) => p.status === 'pending');
+    if (pending.length === 0) {
+      res.status(409).json({ error: 'No pending proposals left in this message.' });
+      return;
+    }
+
+    let appliedPaths: string[] = [];
+    if (decision === 'approve') {
+      appliedPaths = store.applyFileProposalsBatchToYDoc(
+        loaded,
+        pending,
+        member.displayName
+      );
+      for (const p of pending) p.status = 'approved';
+    } else {
+      for (const p of pending) p.status = 'rejected';
+      store.schedulePersist(roomId);
+    }
+
+    res.json({ conversation: conv, appliedPaths });
+  });
+
   app.post('/api/rooms/:roomId/agents/documentation/save', (req, res) => {
     const { roomId } = req.params;
     const member = store.authenticateMember(roomId, getToken(req));

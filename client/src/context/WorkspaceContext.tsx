@@ -108,6 +108,11 @@ interface WorkspaceContextValue {
     proposalIndex: number,
     decision: 'approve' | 'reject'
   ) => Promise<{ ok: boolean; error?: string }>;
+  resolveAllProposals: (
+    conversationId: string,
+    messageId: string,
+    decision: 'approve' | 'reject'
+  ) => Promise<{ ok: boolean; appliedPaths?: string[]; error?: string }>;
   saveDocumentDraft: (
     conversationId: string,
     messageId: string,
@@ -1160,6 +1165,76 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [activeRoom, activeSession, canEdit]
   );
 
+  const resolveAllProposals = useCallback(
+    async (
+      conversationId: string,
+      messageId: string,
+      decision: 'approve' | 'reject'
+    ): Promise<{ ok: boolean; appliedPaths?: string[]; error?: string }> => {
+      if (!activeRoom || !activeSession) {
+        return { ok: false, error: 'No active room connected.' };
+      }
+      if (!canEdit) {
+        return { ok: false, error: 'Viewers cannot apply workspace edits.' };
+      }
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/rooms/${encodeURIComponent(activeRoom.id)}/agents/coding/proposals/resolve-all`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-member-token': activeSession.memberToken,
+            },
+            body: JSON.stringify({ conversationId, messageId, decision }),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as Partial<ResolveProposalResponse> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          return { ok: false, error: data.error || 'Could not resolve proposals.' };
+        }
+        if (data.conversation) {
+          const updatedConv = data.conversation;
+          setActiveRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  agentConversations: {
+                    ...prev.agentConversations,
+                    coding: (prev.agentConversations.coding ?? []).map((c) =>
+                      c.id === updatedConv.id ? updatedConv : c
+                    ),
+                  },
+                }
+              : prev
+          );
+        }
+        if (data.appliedPaths && data.appliedPaths.length > 0) {
+          const preferred =
+            data.appliedPaths.find((p) => p.endsWith('.js') || p.endsWith('.html')) ??
+            data.appliedPaths[0];
+          setActiveRoom((prev) => {
+            if (!prev) return prev;
+            const openTabs = [...prev.openTabs];
+            for (const p of data.appliedPaths!) {
+              if (!openTabs.includes(p)) openTabs.push(p);
+            }
+            return { ...prev, openTabs, activeFile: preferred };
+          });
+        }
+        return { ok: true, appliedPaths: data.appliedPaths };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Network error applying edits.',
+        };
+      }
+    },
+    [activeRoom, activeSession, canEdit]
+  );
+
   const saveDocumentDraft = useCallback(
     async (
       conversationId: string,
@@ -1528,6 +1603,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectAgentConversation,
       submitAgentPrompt,
       resolveProposal,
+      resolveAllProposals,
       saveDocumentDraft,
       applyDeckDraft,
       exportDeckPptx,
@@ -1565,6 +1641,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       openRoom,
       removeMember,
       renameFile,
+      resolveAllProposals,
       resolveProposal,
       roomError,
       roomSummaries,

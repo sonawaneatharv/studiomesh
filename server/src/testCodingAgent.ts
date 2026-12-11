@@ -283,6 +283,79 @@ async function main() {
     assert.equal(viewerResolveRes.status, 403);
     console.log('[PASS] Viewer role blocked from approving Coding Agent edits (403).');
 
+    // 6b. Verify batch Approve All syncs multiple proposals in one Yjs transaction
+    const batchConvRes = await fetch(
+      `${baseHttp}/api/rooms/${roomId}/agents/coding/conversations`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-member-token': ownerToken,
+        },
+        body: JSON.stringify({ title: 'Batch Apply Sprint' }),
+      }
+    );
+    assert.equal(batchConvRes.status, 201);
+    const batchConvId: string = ((await batchConvRes.json()) as any).conversation.id;
+
+    const batchChatRes = await fetch(`${baseHttp}/api/rooms/${roomId}/agents/coding/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-member-token': ownerToken,
+        'x-ai-api-key': 'test-byok-key',
+      },
+      body: JSON.stringify({
+        conversationId: batchConvId,
+        prompt: 'Apply all feature updates across files',
+        activeFile: 'src/app.js',
+      }),
+    });
+    assert.equal(batchChatRes.status, 200);
+    const batchChatJson = (await batchChatRes.json()) as any;
+    const batchMsgId: string = batchChatJson.assistantMessage.id;
+
+    const viewerBatchRes = await fetch(
+      `${baseHttp}/api/rooms/${roomId}/agents/coding/proposals/resolve-all`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-member-token': viewerToken },
+        body: JSON.stringify({
+          conversationId: batchConvId,
+          messageId: batchMsgId,
+          decision: 'approve',
+        }),
+      }
+    );
+    assert.equal(viewerBatchRes.status, 403);
+
+    const approveAllRes = await fetch(
+      `${baseHttp}/api/rooms/${roomId}/agents/coding/proposals/resolve-all`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-member-token': ownerToken },
+        body: JSON.stringify({
+          conversationId: batchConvId,
+          messageId: batchMsgId,
+          decision: 'approve',
+        }),
+      }
+    );
+    assert.equal(approveAllRes.status, 200);
+    const approveAllJson = (await approveAllRes.json()) as any;
+    assert.deepEqual(approveAllJson.appliedPaths, ['src/app.js', 'src/unused.js']);
+    assert.equal(approveAllJson.conversation.messages[1].proposals[0].status, 'approved');
+    assert.equal(approveAllJson.conversation.messages[1].proposals[1].status, 'approved');
+
+    const batchStart = Date.now();
+    while (!collaboratorDoc.getMap<Y.Text>('files').get('src/unused.js')) {
+      if (Date.now() - batchStart > 3000) {
+        throw new Error('Batch-approved file src/unused.js did not sync over WS');
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    console.log('[PASS] Batch resolve-all synced multiple edits to Y.Doc and blocked viewers.');
+
     ws.close();
     collaboratorDoc.destroy();
 

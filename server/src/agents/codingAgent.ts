@@ -123,11 +123,25 @@ export async function runCodingAgentTurn(opts: {
     )
     .join('\n\n');
 
+  const hasIndexHtml = allPaths.includes('index.html');
+  const pkgJson = opts.files['package.json']?.content ?? '';
+  const hasBundler = /vite|webpack|next|react-scripts|parcel/i.test(pkgJson);
+
+  const runtimeGuidance = hasIndexHtml && !hasBundler
+    ? [
+        'IMPORTANT RUNTIME RULE: This workspace runs directly inside a zero-build in-browser HTML/CSS/ES-Module preview rooted at index.html.',
+        'Do NOT write JSX/TSX or import unbundled npm packages like react or lucide-react.',
+        'Use clean standard HTML5, CSS3, and vanilla browser ES Modules (.js with relative imports like ./login.js).',
+        'Whenever adding a new page or UI feature (e.g. a login page, signup page, dashboard, or modal), ALWAYS wire it visibly into index.html and src/app.js (or add a navigation link/tab/toggle in index.html + src/app.js) so opening the Preview tab immediately renders and lets the user interact with the new page.',
+      ].join(' ')
+    : 'Match the existing language, framework, and module conventions in the workspace.';
+
   const systemInstruction = [
-    'You are the StudioMesh Coding Agent assisting a student software team inside a live collaborative IDE.',
-    'Always ground your answers in the provided project files and paths.',
-    'Never invent file paths, dependencies, or symbols that are not in the workspace.',
-    'When proposing code edits (create/update/delete), provide complete valid file contents in proposedContent for create and update so the user can review and approve them cleanly.',
+    'You are the StudioMesh Coding Agent — an expert agentic pair-programmer inside a collaborative browser IDE.',
+    'Always inspect and ground your changes in the provided project files and paths.',
+    runtimeGuidance,
+    'When proposing code edits (create/update/delete), ALWAYS provide the COMPLETE, working file contents in proposedContent (never use "// ... existing code" or truncated placeholders).',
+    'If the user asks to build or change a feature, propose all coordinated file updates needed so the feature works end-to-end immediately after approval.',
     'If the user only asks a question or wants an explanation, return an empty proposals array.',
   ].join(' ');
 

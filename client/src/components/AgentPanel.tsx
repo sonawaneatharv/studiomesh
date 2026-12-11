@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Code2,
   ExternalLink,
+  Eye,
   FileCode2,
   FileText,
   History,
@@ -353,7 +354,9 @@ const DeckDraftCard: React.FC<{
   );
 };
 
-export const AgentPanel: React.FC = () => {
+export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
+  onOpenPreview,
+}) => {
   const {
     activeRoom,
     myRole,
@@ -365,6 +368,7 @@ export const AgentPanel: React.FC = () => {
     createAgentConversation,
     selectAgentConversation,
     submitAgentPrompt,
+    resolveAllProposals,
   } = useWorkspace();
 
   const [selectedAgent, setSelectedAgent] = useState<AgentId>('coding');
@@ -374,6 +378,8 @@ export const AgentPanel: React.FC = () => {
   const [prompt, setPrompt] = useState('');
   const [docKind, setDocKind] = useState<'readme' | 'srs' | 'report' | 'notes'>('readme');
   const [attachments, setAttachments] = useState<ResearchAttachment[]>([]);
+  const [batchBusyMsgId, setBatchBusyMsgId] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<{ msgId: string; error: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!activeRoom) return null;
@@ -739,17 +745,85 @@ export const AgentPanel: React.FC = () => {
                 </div>
               )}
 
-              {msg.proposals &&
-                msg.proposals.map((prop, idx) => (
-                  <ProposalCard
-                    key={`${msg.id}-prop-${idx}`}
-                    proposal={prop}
-                    conversationId={activeConversation.id}
-                    messageId={msg.id}
-                    index={idx}
-                    canEdit={canEdit}
-                  />
-                ))}
+              {msg.proposals && msg.proposals.length > 0 && (() => {
+                const pendingCount = msg.proposals.filter((p) => p.status === 'pending').length;
+                const hasApprovedWebFile = msg.proposals.some(
+                  (p) => p.status === 'approved' && /\.(html?|css|mjs|jsx?|tsx?)$/i.test(p.path)
+                );
+                const batchBusy = batchBusyMsgId === msg.id;
+
+                const handleBatch = async (decision: 'approve' | 'reject') => {
+                  setBatchBusyMsgId(msg.id);
+                  setBatchError(null);
+                  const res = await resolveAllProposals(activeConversation.id, msg.id, decision);
+                  if (!res.ok) {
+                    setBatchError({ msgId: msg.id, error: res.error || 'Batch action failed.' });
+                  }
+                  setBatchBusyMsgId(null);
+                };
+
+                return (
+                  <div className="mt-2 space-y-1.5">
+                    {pendingCount > 1 && canEdit && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2.5 py-1.5">
+                        <span className="text-[10px] font-semibold text-indigo-500 dark:text-indigo-300">
+                          {pendingCount} pending file edits
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={batchBusy}
+                            onClick={() => void handleBatch('reject')}
+                            className="inline-flex items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          >
+                            <X className="h-3 w-3" />
+                            Reject All
+                          </button>
+                          <button
+                            type="button"
+                            disabled={batchBusy}
+                            onClick={() => void handleBatch('approve')}
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            {batchBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Check className="h-3 w-3" />
+                            )}
+                            Approve All ({pendingCount})
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {batchError?.msgId === msg.id && (
+                      <p className="text-[11px] text-rose-500">{batchError.error}</p>
+                    )}
+
+                    {msg.proposals.map((prop, idx) => (
+                      <ProposalCard
+                        key={`${msg.id}-prop-${idx}`}
+                        proposal={prop}
+                        conversationId={activeConversation.id}
+                        messageId={msg.id}
+                        index={idx}
+                        canEdit={canEdit}
+                      />
+                    ))}
+
+                    {hasApprovedWebFile && onOpenPreview && (
+                      <button
+                        type="button"
+                        onClick={onOpenPreview}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Open Live Preview
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               {msg.documentDraft && (
                 <DocumentDraftCard

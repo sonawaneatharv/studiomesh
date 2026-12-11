@@ -406,7 +406,12 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
         {/* Desktop Right AI Panel */}
         {rightOpen && (
           <aside className="hidden w-80 shrink-0 border-l border-zinc-200 lg:block xl:w-96 dark:border-zinc-800/80">
-            <AgentPanel />
+            <AgentPanel
+              onOpenPreview={() => {
+                setActiveTab('preview');
+                setMobilePanel('none');
+              }}
+            />
           </aside>
         )}
 
@@ -447,7 +452,12 @@ export const WorkspaceIDE: React.FC<WorkspaceIDEProps> = ({ onExitToDashboard })
                   </div>
                 </div>
               ) : (
-                <AgentPanel />
+                <AgentPanel
+                  onOpenPreview={() => {
+                    setActiveTab('preview');
+                    setMobilePanel('none');
+                  }}
+                />
               )}
             </div>
           </div>

@@ -627,6 +627,66 @@ export class RoomStore {
     this.schedulePersist(loaded.record.id);
   }
 
+  applyFileProposalsBatchToYDoc(
+    loaded: LoadedRoom,
+    proposals: Array<{
+      path: string;
+      action: 'create' | 'update' | 'delete';
+      proposedContent?: string;
+      summary?: string;
+    }>,
+    actorName: string
+  ): string[] {
+    if (proposals.length === 0) return [];
+    const now = new Date().toISOString();
+    const yFiles = loaded.doc.getMap<Y.Text>('files');
+    const yFileMeta = loaded.doc.getMap<{
+      language: string;
+      updatedAt: string;
+      updatedBy?: string;
+    }>('fileMeta');
+    const yChat = loaded.doc.getArray<ChatMessage>('chat');
+    const appliedPaths: string[] = [];
+
+    loaded.doc.transact(() => {
+      for (const proposal of proposals) {
+        if (proposal.action === 'delete') {
+          yFiles.delete(proposal.path);
+          yFileMeta.delete(proposal.path);
+        } else {
+          const content = proposal.proposedContent ?? '';
+          const existing = yFiles.get(proposal.path);
+          if (existing) {
+            existing.delete(0, existing.length);
+            existing.insert(0, content);
+          } else {
+            yFiles.set(proposal.path, new Y.Text(content));
+          }
+          yFileMeta.set(proposal.path, {
+            language: detectLanguage(proposal.path),
+            updatedAt: now,
+            updatedBy: `${actorName} (Coding Agent)`,
+          });
+        }
+        appliedPaths.push(proposal.path);
+      }
+
+      yChat.push([
+        {
+          id: generateId('msg', 6),
+          senderId: 'system',
+          senderName: 'Coding Agent',
+          senderColor: '#a78bfa',
+          text: `${actorName} applied ${appliedPaths.length} file edit(s): ${appliedPaths.join(', ')}.`,
+          createdAt: now,
+        },
+      ]);
+    });
+
+    this.schedulePersist(loaded.record.id);
+    return appliedPaths;
+  }
+
   createConversation(
     loaded: LoadedRoom,
     agentId: AgentId,
