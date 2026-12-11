@@ -124,24 +124,41 @@ export async function runCodingAgentTurn(opts: {
     .join('\n\n');
 
   const hasIndexHtml = allPaths.includes('index.html');
-  const pkgJson = opts.files['package.json']?.content ?? '';
-  const hasBundler = /vite|webpack|next|react-scripts|parcel/i.test(pkgJson);
+  const pkgJsonRaw = opts.files['package.json']?.content ?? '';
+  let hasFrameworkDeps = false;
+  try {
+    const parsedPkg = JSON.parse(pkgJsonRaw) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const depNames = [
+      ...Object.keys(parsedPkg.dependencies ?? {}),
+      ...Object.keys(parsedPkg.devDependencies ?? {}),
+    ].join(' ');
+    hasFrameworkDeps = /\b(react|react-dom|vue|svelte|next|nuxt|angular|@angular\/core)\b/i.test(
+      depNames
+    );
+  } catch {
+    hasFrameworkDeps = false;
+  }
 
-  const runtimeGuidance = hasIndexHtml && !hasBundler
-    ? [
-        'IMPORTANT RUNTIME RULE: This workspace runs directly inside a zero-build in-browser HTML/CSS/ES-Module preview rooted at index.html.',
-        'Do NOT write JSX/TSX or import unbundled npm packages like react or lucide-react.',
-        'Use clean standard HTML5, CSS3, and vanilla browser ES Modules (.js with relative imports like ./login.js).',
-        'Whenever adding a new page or UI feature (e.g. a login page, signup page, dashboard, or modal), ALWAYS wire it visibly into index.html and src/app.js (or add a navigation link/tab/toggle in index.html + src/app.js) so opening the Preview tab immediately renders and lets the user interact with the new page.',
-      ].join(' ')
-    : 'Match the existing language, framework, and module conventions in the workspace.';
+  const runtimeGuidance =
+    hasIndexHtml && !hasFrameworkDeps
+      ? [
+          'IMPORTANT RUNTIME RULE: This workspace runs directly inside a zero-build in-browser HTML/CSS/ES-Module preview rooted at index.html.',
+          'Do NOT write JSX/TSX or import unbundled npm packages like react, vue, or lucide-react.',
+          'Use clean standard HTML5, CSS3, and vanilla browser ES Modules (.js with relative imports like ./components/loginView.js).',
+          'Whenever adding a new page or UI feature (e.g. a login page, signup page, dashboard, or modal), ALWAYS wire it visibly into index.html AND src/app.js (or add a visible navigation toggle/form/view in index.html + src/app.js) AND include those updated files inside proposals so opening the Preview tab immediately renders and lets the user interact with the feature.',
+        ].join(' ')
+      : 'Match the existing language, framework, and module conventions in the workspace.';
 
   const systemInstruction = [
     'You are the StudioMesh Coding Agent — an expert agentic pair-programmer inside a collaborative browser IDE.',
     'Always inspect and ground your changes in the provided project files and paths.',
     runtimeGuidance,
     'When proposing code edits (create/update/delete), ALWAYS provide the COMPLETE, working file contents in proposedContent (never use "// ... existing code" or truncated placeholders).',
-    'If the user asks to build or change a feature, propose all coordinated file updates needed so the feature works end-to-end immediately after approval.',
+    'NEVER claim in explanation that you updated or wired a file unless that exact file path is present in your proposals array with its complete updated content.',
+    'If the user asks to build or change a feature, propose ALL coordinated file updates needed (HTML, CSS, entry JS, and new components) so the feature works end-to-end immediately after approval.',
     'If the user only asks a question or wants an explanation, return an empty proposals array.',
   ].join(' ');
 

@@ -164,6 +164,24 @@ function buildSandboxedPreviewHtml(
         var depPath = resolvePath(path, spec);
         return '__req(' + JSON.stringify(depPath) + ');';
       })
+      .replace(/export\\s+\\*\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, spec) {
+        var depPath = resolvePath(path, spec);
+        return 'Object.assign(exports, __req(' + JSON.stringify(depPath) + '));';
+      })
+      .replace(/export\\s+\\{([^}]+)\\}\\s+from\\s+['"]([^'"]+)['"];?/g, function(_, list, spec) {
+        var depPath = resolvePath(path, spec);
+        var items = list.split(',');
+        var lines = ['var __re_' + exportNames.length + ' = __req(' + JSON.stringify(depPath) + ');'];
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i].trim();
+          if (!item) continue;
+          var aliasMatch = item.match(/^([a-zA-Z0-9_$]+)\\s+as\\s+([a-zA-Z0-9_$]+)$/);
+          var srcKey = aliasMatch ? aliasMatch[1] : item;
+          var dstKey = aliasMatch ? aliasMatch[2] : item;
+          lines.push('exports[' + JSON.stringify(dstKey) + '] = __re_' + exportNames.length + '[' + JSON.stringify(srcKey) + '];');
+        }
+        return lines.join(' ');
+      })
       .replace(/export\\s+default\\s+/g, 'exports.default = ')
       .replace(/export\\s+async\\s+function\\s+([a-zA-Z0-9_$]+)/g, function(_, name) {
         exportNames.push(name);
@@ -214,21 +232,32 @@ function buildSandboxedPreviewHtml(
     fn(exports, loadModule);
     return exports;
   }
-  window.__smRunModule = function(path) {
-    try {
-      return loadModule(path);
-    } catch (err) {
-      console.error('Preview runtime error (' + path + '): ' + (err && err.message ? err.message : String(err)));
+  function whenReady(deferred, fn) {
+    if (deferred && document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', fn, { once: true });
+    } else {
+      fn();
     }
+  }
+  window.__smRunModule = function(path, deferred) {
+    whenReady(deferred, function() {
+      try {
+        loadModule(path);
+      } catch (err) {
+        console.error('Preview runtime error (' + path + '): ' + (err && err.message ? err.message : String(err)));
+      }
+    });
   };
-  window.__smRunInlineModule = function(basePath, code) {
-    try {
-      var exports = {};
-      var fn = new Function('exports', '__req', transformSource(basePath, code));
-      fn(exports, loadModule);
-    } catch (err) {
-      console.error('Preview inline script error: ' + (err && err.message ? err.message : String(err)));
-    }
+  window.__smRunInlineModule = function(basePath, code, deferred) {
+    whenReady(deferred, function() {
+      try {
+        var exports = {};
+        var fn = new Function('exports', '__req', transformSource(basePath, code));
+        fn(exports, loadModule);
+      } catch (err) {
+        console.error('Preview inline script error: ' + (err && err.message ? err.message : String(err)));
+      }
+    });
   };
 })();
 <\\/script>`;
@@ -240,6 +269,7 @@ function buildSandboxedPreviewHtml(
     if (scriptType && !/javascript|module/.test(scriptType)) {
       return match;
     }
+    const isDeferred = scriptType === 'module' || /\bdefer\b/i.test(attrs);
 
     const srcMatch = attrs.match(/\bsrc=["']([^"']+)["']/i);
     if (srcMatch) {
@@ -247,21 +277,53 @@ function buildSandboxedPreviewHtml(
       const resolved = resolveFileKey(files, candidate);
       if (!resolved) return match;
       needsRuntime = true;
-      return `<script>window.__smRunModule(${JSON.stringify(resolved)});</script>`;
+      return `<script>window.__smRunModule(${JSON.stringify(resolved)}, ${isDeferred ? 'true' : 'false'});</script>`;
     }
 
     if (scriptType === 'module' || /\b(?:import|export)\s/.test(body)) {
       needsRuntime = true;
       const encodedInline = JSON.stringify(body).replace(/<\/script/gi, '<\\/script');
-      return `<script>window.__smRunInlineModule(${JSON.stringify(entryPath)}, ${encodedInline});</script>`;
+      return `<script>window.__smRunInlineModule(${JSON.stringify(entryPath)}, ${encodedInline}, ${isDeferred ? 'true' : 'false'});</script>`;
     }
 
     return match;
   });
 
-  // Inject console, runtime error, and local HTML link bridge inside sandboxed iframe
+  // Inject console, sandboxed storage/history polyfills, runtime error, and HTML link bridge
   const consoleBridge = `<script>
 (function() {
+  function makeMemoryStorage() {
+    var store = Object.create(null);
+    return {
+      getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+      setItem: function(k, v) { store[String(k)] = String(v); },
+      removeItem: function(k) { delete store[String(k)]; },
+      clear: function() { store = Object.create(null); },
+      key: function(i) { var keys = Object.keys(store); return i >= 0 && i < keys.length ? keys[i] : null; },
+      get length() { return Object.keys(store).length; }
+    };
+  }
+  ['localStorage', 'sessionStorage'].forEach(function(prop) {
+    try {
+      var s = window[prop];
+      s.setItem('__sm_probe__', '1');
+      s.removeItem('__sm_probe__');
+    } catch (e) {
+      var mem = makeMemoryStorage();
+      try {
+        Object.defineProperty(window, prop, { configurable: true, enumerable: true, get: function() { return mem; } });
+      } catch (e2) {}
+    }
+  });
+  try {
+    ['pushState', 'replaceState'].forEach(function(fnName) {
+      var origFn = window.history && window.history[fnName];
+      if (!origFn) return;
+      window.history[fnName] = function() {
+        try { return origFn.apply(window.history, arguments); } catch (e) {}
+      };
+    });
+  } catch (e) {}
   function emit(level, args) {
     try {
       var text = Array.prototype.slice.call(args).map(function(a) {
@@ -278,6 +340,7 @@ function buildSandboxedPreviewHtml(
       if (orig) return orig.apply(console, arguments);
     };
   });
+  window.alert = function(msg) { emit('log', ['[Alert]', msg]); };
   window.addEventListener('error', function(ev) {
     emit('error', [ev.message || 'Uncaught preview error']);
   });
@@ -362,6 +425,10 @@ export const PreviewView: React.FC = () => {
     }
     return buildSandboxedPreviewHtml(activeRoom.files, selectedEntry);
   }, [activeRoom, selectedEntry, refreshSeed]);
+
+  useEffect(() => {
+    setLogs([]);
+  }, [preview.entryPath, preview.hash, refreshSeed]);
 
   if (!activeRoom) return null;
 
