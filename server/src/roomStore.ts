@@ -127,9 +127,16 @@ export class RoomStore {
     if (cleanDbUrl) {
       this.pool = new Pool({
         connectionString: cleanDbUrl,
+        max: 5,
+        idleTimeoutMillis: 20000,
+        connectionTimeoutMillis: 15000,
         ssl: /localhost|127\.0\.0\.1/.test(cleanDbUrl)
           ? undefined
           : { rejectUnauthorized: false },
+      });
+      // Prevent unhandled 'error' crashes when Neon scales compute to zero while idle
+      this.pool.on('error', (err) => {
+        console.error('[RoomStore] PostgreSQL idle pool error:', err.message);
       });
     }
   }
