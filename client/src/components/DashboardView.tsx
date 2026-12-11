@@ -36,6 +36,7 @@ export const DashboardView: React.FC = () => {
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateId>('react-web');
   const [roomName, setRoomName] = useState('');
   const [roomDescription, setRoomDescription] = useState('');
+  const [creatorName, setCreatorName] = useState(displayName);
   const [joinInput, setJoinInput] = useState('');
   const [joinTokenInput, setJoinTokenInput] = useState('');
   const [joinName, setJoinName] = useState(displayName);
@@ -43,11 +44,13 @@ export const DashboardView: React.FC = () => {
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const owner = creatorName.trim() || displayName.trim() || 'Room Owner';
+    setDisplayName(owner);
     await createRoom({
       name: roomName || 'Untitled Student Project',
       description: roomDescription,
       templateId: selectedTemplate,
-      displayName,
+      displayName: owner,
     });
     setShowCreateModal(false);
     setRoomName('');
@@ -62,9 +65,12 @@ export const DashboardView: React.FC = () => {
       setJoinFeedback('Paste a Room ID or invite link to join.');
       return;
     }
-    if (joinName.trim()) {
-      setDisplayName(joinName.trim());
+    const cleanJoinName = joinName.trim() || displayName.trim();
+    if (!cleanJoinName) {
+      setJoinFeedback('Enter your display name so teammates recognize you.');
+      return;
     }
+    setDisplayName(cleanJoinName);
     let extractedId = trimmed;
     let extractedToken = joinTokenInput.trim() || undefined;
     try {
@@ -151,6 +157,7 @@ export const DashboardView: React.FC = () => {
           <input
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
+            placeholder="Enter your name..."
             className="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           />
           <button
@@ -461,6 +468,18 @@ export const DashboardView: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateSubmit} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-medium">Your Display Name</label>
+                <input
+                  required
+                  maxLength={40}
+                  value={creatorName}
+                  onChange={(e) => setCreatorName(e.target.value)}
+                  placeholder="e.g., Atharv"
+                  className="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </div>
+
               <div>
                 <label className="mb-1 block text-xs font-medium">Room Name</label>
                 <input

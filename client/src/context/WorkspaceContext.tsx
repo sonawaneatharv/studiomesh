@@ -74,6 +74,7 @@ interface WorkspaceContextValue {
   setTheme: (theme: 'dark' | 'light') => void;
   toggleTheme: () => void;
   setDisplayName: (name: string) => void;
+  hasSavedSession: (roomId: string) => boolean;
   createRoom: (input: CreateRoomInput) => Promise<WorkspaceRoom | null>;
   openRoom: (roomId: string, inviteToken?: string, overrideName?: string) => Promise<void>;
   exitRoom: () => void;
@@ -146,7 +147,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
 
   const [displayName, setDisplayNameState] = useState<string>(() => {
-    return localStorage.getItem(USER_NAME_KEY) || 'Student Lead';
+    return localStorage.getItem(USER_NAME_KEY) || '';
   });
 
   const [sessions, setSessions] = useState<Record<string, RoomSessionCredentials>>(() =>
@@ -455,23 +456,67 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     []
   );
 
-  const setDisplayName = useCallback((name: string) => {
-    const clean = name.trim() || 'Student Lead';
-    setDisplayNameState(clean);
-    localStorage.setItem(USER_NAME_KEY, clean);
+  const hasSavedSession = useCallback(
+    (roomId: string) => Boolean(sessions[roomId]?.memberToken),
+    [sessions]
+  );
 
-    const provider = providerRef.current;
-    if (provider) {
-      const current = provider.awareness.getLocalState()?.user || {};
-      provider.awareness.setLocalStateField('user', { ...current, name: clean });
-    }
-  }, []);
+  const setDisplayName = useCallback(
+    (name: string) => {
+      const clean = name.trim().slice(0, 40);
+      setDisplayNameState(clean);
+      if (clean) {
+        localStorage.setItem(USER_NAME_KEY, clean);
+      } else {
+        localStorage.removeItem(USER_NAME_KEY);
+      }
+
+      if (!clean) return;
+
+      const provider = providerRef.current;
+      if (provider) {
+        const current = provider.awareness.getLocalState()?.user || {};
+        provider.awareness.setLocalStateField('user', { ...current, name: clean });
+      }
+
+      if (activeRoom && activeSession) {
+        const updatedSession: RoomSessionCredentials = {
+          ...activeSession,
+          displayName: clean,
+        };
+        setActiveSession(updatedSession);
+        setSessions((prev) => ({ ...prev, [activeRoom.id]: updatedSession }));
+        setActiveRoom((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: prev.members.map((m) =>
+                  m.id === activeSession.memberId ? { ...m, displayName: clean } : m
+                ),
+              }
+            : prev
+        );
+        void fetch(
+          `${API_BASE}/api/rooms/${encodeURIComponent(activeRoom.id)}/members/me`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-member-token': activeSession.memberToken,
+            },
+            body: JSON.stringify({ displayName: clean }),
+          }
+        );
+      }
+    },
+    [activeRoom, activeSession]
+  );
 
   const createRoom = useCallback(
     async (input: CreateRoomInput): Promise<WorkspaceRoom | null> => {
       const template =
         PROJECT_TEMPLATES.find((t) => t.id === input.templateId) ?? PROJECT_TEMPLATES[0];
-      const ownerName = input.displayName?.trim() || displayName;
+      const ownerName = input.displayName?.trim() || displayName || 'Room Owner';
       if (input.displayName?.trim()) setDisplayName(ownerName);
 
       setIsLoadingRoom(true);
@@ -527,10 +572,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setIsLoadingRoom(true);
       setRoomError(null);
 
-      const cleanName = overrideName?.trim() || displayName;
-      if (overrideName?.trim()) setDisplayName(cleanName);
-
       const existingSession = sessions[roomId];
+      const cleanName =
+        overrideName?.trim() ||
+        displayName ||
+        existingSession?.displayName ||
+        'Teammate';
+      if (overrideName?.trim()) setDisplayName(cleanName);
 
       try {
         let res: Response;
@@ -821,7 +869,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         {
           id: `msg-${generateSecureId(6)}`,
           senderId: activeSession.memberId,
-          senderName: displayName,
+          senderName: displayName || activeSession.displayName || 'Teammate',
           senderColor: color,
           text: clean,
           createdAt: new Date().toISOString(),
@@ -1458,6 +1506,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setTheme,
       toggleTheme,
       setDisplayName,
+      hasSavedSession,
       createRoom,
       openRoom,
       exitRoom,
@@ -1510,6 +1559,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       displayName,
       exitRoom,
       exportDeckPptx,
+      hasSavedSession,
       isLoadingRoom,
       myRole,
       openRoom,

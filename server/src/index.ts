@@ -201,6 +201,33 @@ export function createAppServer(dataDir?: string, aiProvider: AiProvider = new G
     res.json({ access: loaded.record.access });
   });
 
+  app.patch('/api/rooms/:roomId/members/me', (req, res) => {
+    const { roomId } = req.params;
+    const member = store.authenticateMember(roomId, getToken(req));
+    if (!member) {
+      res.status(401).json({ error: 'Valid room member token required.' });
+      return;
+    }
+    const { displayName } = (req.body ?? {}) as { displayName?: string };
+    const clean = displayName?.trim().slice(0, 40);
+    if (!clean) {
+      res.status(400).json({ error: 'Display name cannot be empty.' });
+      return;
+    }
+    member.displayName = clean;
+    store.schedulePersist(roomId);
+    res.json({
+      member: {
+        id: member.id,
+        displayName: member.displayName,
+        role: member.role,
+        color: member.color,
+        online: member.online,
+        lastSeenAt: member.lastSeenAt,
+      },
+    });
+  });
+
   app.patch('/api/rooms/:roomId/members/:memberId', (req, res) => {
     const { roomId, memberId } = req.params;
     const actor = store.authenticateMember(roomId, getToken(req));

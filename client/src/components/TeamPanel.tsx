@@ -4,6 +4,7 @@ import {
   Copy,
   KeyRound,
   MessageSquare,
+  Pencil,
   RefreshCw,
   Send,
   Shield,
@@ -17,7 +18,10 @@ export const TeamPanel: React.FC<{ initialTab?: 'team' | 'access' }> = ({
 }) => {
   const {
     activeRoom,
+    activeSession,
     myRole,
+    displayName,
+    setDisplayName,
     sendChatMessage,
     updateAccessSettings,
     rotateInviteToken,
@@ -28,6 +32,8 @@ export const TeamPanel: React.FC<{ initialTab?: 'team' | 'access' }> = ({
   const [subTab, setSubTab] = useState<'team' | 'access'>(initialTab);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(displayName);
 
   if (!activeRoom) return null;
 
@@ -97,7 +103,9 @@ export const TeamPanel: React.FC<{ initialTab?: 'team' | 'access' }> = ({
               </span>
             </div>
             <div className="max-h-44 space-y-1.5 overflow-y-auto">
-              {activeRoom.members.map((member) => (
+              {activeRoom.members.map((member) => {
+                const isMe = member.id === activeSession?.memberId;
+                return (
                 <div
                   key={member.id}
                   className="flex items-center justify-between gap-2 rounded-lg bg-zinc-100/80 px-2.5 py-1.5 dark:bg-zinc-900/80"
@@ -111,9 +119,49 @@ export const TeamPanel: React.FC<{ initialTab?: 'team' | 'access' }> = ({
                       title={member.online ? 'Connected' : 'Offline'}
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                        {member.displayName}
-                      </p>
+                      {isMe && editingName ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (nameDraft.trim()) {
+                              setDisplayName(nameDraft.trim());
+                            }
+                            setEditingName(false);
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            autoFocus
+                            maxLength={40}
+                            value={nameDraft}
+                            onChange={(e) => setNameDraft(e.target.value)}
+                            onBlur={() => setEditingName(false)}
+                            className="w-28 rounded border border-indigo-500 bg-white px-1.5 py-0.5 text-xs text-zinc-900 outline-none dark:bg-zinc-950 dark:text-zinc-100"
+                          />
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                            {member.displayName}
+                          </p>
+                          {isMe && (
+                            <>
+                              <span className="text-[10px] text-zinc-400">(You)</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNameDraft(member.displayName);
+                                  setEditingName(true);
+                                }}
+                                title="Edit your display name"
+                                className="rounded p-0.5 text-zinc-400 hover:text-indigo-400"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                       {member.online && member.activeFile ? (
                         <p className="truncate font-mono text-[10px] text-zinc-500">
                           {member.activeFile}
@@ -157,7 +205,8 @@ export const TeamPanel: React.FC<{ initialTab?: 'team' | 'access' }> = ({
                     </span>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
