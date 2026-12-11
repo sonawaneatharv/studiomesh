@@ -77,11 +77,11 @@ Individual test suites (in `server/`):
 
 StudioMesh requires a **persistent Node.js + WebSocket-capable host** with a mounted disk for room files (`DATA_DIR`). Serverless-only platforms (like standard Vercel Functions) do **not** keep long-lived WebSocket connections open.
 
-### Option 1: Deploy to Render (Included `render.yaml`)
+### Option 1: Deploy Free to Render (Included `render.yaml`)
 1. Push this repository to GitHub/GitLab.
-2. In Render, choose **New -> Blueprint** and select the repo (uses `render.yaml`).
+2. In Render, choose **New -> Blueprint** (or **New -> Web Service**) and select the repo (`plan: free` requires no payment card).
 3. When prompted, paste your `GEMINI_API_KEY`.
-4. Render builds `shared`, `client`, and `server`, mounts a persistent disk at `/var/data/studiomesh`, and serves both HTTPS and WSS (`wss://<your-app>.onrender.com/ws/rooms/...`) on a single domain.
+4. Render builds `shared`, `client`, and `server`, and serves both HTTPS and WSS (`wss://<your-app>.onrender.com/ws/rooms/...`) on a single domain. *(Note: Render's Free tier spins down after ~15 minutes of inactivity and uses ephemeral `/tmp/studiomesh` storage; upgrade or add a persistent disk / database for permanent room retention across redeploys.)*
 
 ### Option 2: Deploy via Docker (`Dockerfile` — Railway / Fly.io / VPS)
 ```bash
