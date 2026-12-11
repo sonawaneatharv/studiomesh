@@ -1,0 +1,23 @@
+  services:
+  - type: web
+    name: studiomesh
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: node server/dist/index.js
+    healthCheckPath: /api/health
+    disk:
+      name: studiomesh-rooms
+      mountPath: /var/data/studiomesh
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      - key: DATA_DIR
+        value: /var/data/studiomesh
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
