@@ -717,7 +717,8 @@ export const AgentPanel: React.FC<{ onOpenPreview?: () => void }> = ({
                 <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
               )}
 
-              {msg.status === 'unconfigured' && (
+              {(msg.status === 'unconfigured' ||
+                (msg.status === 'error' && /rate limit|quota|api key/i.test(msg.content))) && (
                 <button
                   type="button"
                   onClick={() => setShowKeyConfig(true)}

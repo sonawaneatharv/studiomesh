@@ -34,9 +34,24 @@ export interface AiProvider {
   }>;
 }
 
+export function getServerApiKeys(): string[] {
+  const raw =
+    process.env.GEMINI_API_KEYS ||
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    '';
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,;]+/)
+        .map((k) => k.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
 export function getServerApiKey(): string | undefined {
-  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  return key && key.trim() ? key.trim() : undefined;
+  return getServerApiKeys()[0];
 }
 
 export function getDefaultModel(): string {
@@ -136,8 +151,10 @@ export class GeminiAiProvider implements AiProvider {
     rawText: string;
     citations?: Array<{ title: string; url: string; snippet?: string }>;
   }> {
-    const apiKey = req.apiKeyOverride?.trim() || getServerApiKey();
-    if (!apiKey) {
+    const apiKeys = req.apiKeyOverride?.trim()
+      ? [req.apiKeyOverride.trim()]
+      : getServerApiKeys();
+    if (apiKeys.length === 0) {
       throw new AiGatewayError(
         'MISSING_API_KEY',
         503,
@@ -145,74 +162,93 @@ export class GeminiAiProvider implements AiProvider {
       );
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { retryOptions: { attempts: 1 } },
-    });
     const primaryModel = req.model || getDefaultModel();
     const candidates = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'])
+      new Set([
+        primaryModel,
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
+        'gemini-2.5-flash',
+        'gemini-3.6-flash',
+      ])
     );
 
     let lastError: unknown;
-    for (let i = 0; i < candidates.length; i++) {
-      const model = candidates[i];
-      try {
-        const interaction = await ai.interactions.create({
-          model,
-          input: req.input,
-          system_instruction: req.systemInstruction,
-          store: false,
-          tools: req.tools as never,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: req.schema,
-          },
-        });
+    let rateLimitedErr: AiGatewayError | null = null;
+    for (let k = 0; k < apiKeys.length; k++) {
+      const ai = new GoogleGenAI({
+        apiKey: apiKeys[k],
+        httpOptions: { retryOptions: { attempts: 1 } },
+      });
 
-        const rawText = extractTextFromInteraction(interaction);
-        if (!rawText) {
-          throw new AiGatewayError(
-            'PROVIDER_ERROR',
-            502,
-            'AI provider returned an empty response.'
-          );
-        }
+      for (let i = 0; i < candidates.length; i++) {
+        const model = candidates[i];
+        try {
+          const interaction = await ai.interactions.create({
+            model,
+            input: req.input,
+            system_instruction: req.systemInstruction,
+            store: false,
+            tools: req.tools as never,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: req.schema,
+            },
+          });
 
-        const cleaned = rawText
-          .replace(/^```json\s*/i, '')
-          .replace(/```\s*$/i, '')
-          .trim();
+          const rawText = extractTextFromInteraction(interaction);
+          if (!rawText) {
+            throw new AiGatewayError(
+              'PROVIDER_ERROR',
+              502,
+              'AI provider returned an empty response.'
+            );
+          }
 
-        const data = JSON.parse(cleaned) as T;
-        const citations = extractCitationsFromInteraction(interaction);
-        return { data, rawText, citations };
-      } catch (err) {
-        lastError = err;
-        if (err instanceof SyntaxError) {
-          throw new AiGatewayError(
-            'PROVIDER_ERROR',
-            502,
-            'AI provider returned malformed JSON output.'
-          );
+          const cleaned = rawText
+            .replace(/^```json\s*/i, '')
+            .replace(/```\s*$/i, '')
+            .trim();
+
+          const data = JSON.parse(cleaned) as T;
+          const citations = extractCitationsFromInteraction(interaction);
+          return { data, rawText, citations };
+        } catch (err) {
+          lastError = err;
+          if (err instanceof SyntaxError) {
+            throw new AiGatewayError(
+              'PROVIDER_ERROR',
+              502,
+              'AI provider returned malformed JSON output.'
+            );
+          }
+          const classified = classifyProviderError(err);
+          if (classified.code === 'INVALID_API_KEY') {
+            if (k < apiKeys.length - 1) break;
+            throw rateLimitedErr ?? classified;
+          }
+          if (classified.code === 'RATE_LIMITED') {
+            rateLimitedErr = classified;
+          }
+          const msgLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
+          const isTransientOrFallbackable =
+            classified.code === 'RATE_LIMITED' ||
+            Boolean(rateLimitedErr) ||
+            msgLower.includes('503') ||
+            msgLower.includes('service_unavailable') ||
+            msgLower.includes('high demand');
+          if (isTransientOrFallbackable) {
+            const hasMore = i < candidates.length - 1 || k < apiKeys.length - 1;
+            if (hasMore) {
+              await new Promise((r) => setTimeout(r, 700));
+              continue;
+            }
+          }
+          throw rateLimitedErr ?? classified;
         }
-        const classified = classifyProviderError(err);
-        if (classified.code === 'INVALID_API_KEY') {
-          throw classified;
-        }
-        const msgLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        const isTransientOrCapacity =
-          classified.code === 'RATE_LIMITED' ||
-          msgLower.includes('503') ||
-          msgLower.includes('service_unavailable') ||
-          msgLower.includes('high demand');
-        if (isTransientOrCapacity && i < candidates.length - 1) {
-          continue;
-        }
-        throw classified;
       }
     }
-    throw classifyProviderError(lastError);
+    throw rateLimitedErr ?? classifyProviderError(lastError);
   }
 }
